@@ -31,10 +31,13 @@ interface AquariumCanvasProps {
   serverConnected: boolean;
   audioEngine: AmbientAudioEngine;
   feedSignal: number;
+  feedTargetSignal: { id: number; seq: number };
   zoomSignal: { target: number; seq: number };
   adoptSignal: number;
   removeCorpseSignal: { id: number; seq: number };
   panMode: boolean;
+  inspectedJellyfishId: number | null;
+  focusedJellyfishId: number | null;
   onRosterSync: (
     snapshots: PersistedJellyfishSnapshot[],
     corpses: PersistedCorpseSnapshot[],
@@ -44,7 +47,8 @@ interface AquariumCanvasProps {
   onJellyfishStressDeath: (jellyfishId: number) => void;
   onSharkAteJellyfish: (jellyfishId: number) => void;
   onSelectCorpse: (corpse: PersistedCorpseSnapshot) => void;
-  onSelectJellyfish: (jellyfish: PersistedJellyfishSnapshot) => void;
+  onInspectJellyfish: (jellyfishId: number | null) => void;
+  onFocusJellyfish: (jellyfishId: number | null) => void;
   onFoodCountChange?: (count: number) => void;
   onZoomChanged: (zoom: number) => void;
   onPixelShiftChange?: (shift: { x: number; y: number }) => void;
@@ -55,16 +59,20 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   serverConnected,
   audioEngine,
   feedSignal,
+  feedTargetSignal,
   zoomSignal,
   adoptSignal,
   removeCorpseSignal,
   panMode,
+  inspectedJellyfishId,
+  focusedJellyfishId,
   onRosterSync,
   onJellyfishAte,
   onJellyfishStressDeath,
   onSharkAteJellyfish,
   onSelectCorpse,
-  onSelectJellyfish,
+  onInspectJellyfish,
+  onFocusJellyfish,
   onFoodCountChange,
   onZoomChanged,
   onPixelShiftChange,
@@ -74,24 +82,32 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   const spritesRef = useRef<SpriteCache | null>(null);
   const persistedRef = useRef<PersistedState>(persisted);
   const serverConnectedRef = useRef(serverConnected);
+  const inspectedJellyfishIdRef = useRef<number | null>(inspectedJellyfishId);
+  const focusedJellyfishIdRef = useRef<number | null>(focusedJellyfishId);
+  const preFocusZoomRef = useRef<number>(1.0);
+  const focusZoomTargetRef = useRef<number | null>(null);
   const onRosterSyncRef = useRef(onRosterSync);
   const onJellyfishAteRef = useRef(onJellyfishAte);
   const onJellyfishStressDeathRef = useRef(onJellyfishStressDeath);
   const onSharkAteJellyfishRef = useRef(onSharkAteJellyfish);
   const onSelectCorpseRef = useRef(onSelectCorpse);
-  const onSelectJellyfishRef = useRef(onSelectJellyfish);
+  const onInspectJellyfishRef = useRef(onInspectJellyfish);
+  const onFocusJellyfishRef = useRef(onFocusJellyfish);
   const onFoodCountRef = useRef(onFoodCountChange);
   const onZoomChangedRef = useRef(onZoomChanged);
   const onPixelShiftRef = useRef(onPixelShiftChange);
 
   persistedRef.current = persisted;
   serverConnectedRef.current = serverConnected;
+  inspectedJellyfishIdRef.current = inspectedJellyfishId;
+  focusedJellyfishIdRef.current = focusedJellyfishId;
   onRosterSyncRef.current = onRosterSync;
   onJellyfishAteRef.current = onJellyfishAte;
   onJellyfishStressDeathRef.current = onJellyfishStressDeath;
   onSharkAteJellyfishRef.current = onSharkAteJellyfish;
   onSelectCorpseRef.current = onSelectCorpse;
-  onSelectJellyfishRef.current = onSelectJellyfish;
+  onInspectJellyfishRef.current = onInspectJellyfish;
+  onFocusJellyfishRef.current = onFocusJellyfish;
   onFoodCountRef.current = onFoodCountChange;
   onZoomChangedRef.current = onZoomChanged;
   onPixelShiftRef.current = onPixelShiftChange;
@@ -102,6 +118,22 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     if (!sim) return;
     syncSimulationWithPersisted(sim, persisted);
   }, [persisted]);
+
+  // Sync single-jellyfish focus mode into simulation camera + smooth zoom
+  const prevFocusRef = useRef<number | null>(null);
+  useEffect(() => {
+    const sim = simRef.current;
+    if (!sim) return;
+    sim.focusedJellyfishId = focusedJellyfishId;
+
+    if (focusedJellyfishId !== null && prevFocusRef.current === null) {
+      preFocusZoomRef.current = sim.zoom;
+      focusZoomTargetRef.current = Math.max(sim.zoom, 1.55);
+    } else if (focusedJellyfishId === null && prevFocusRef.current !== null) {
+      focusZoomTargetRef.current = preFocusZoomRef.current;
+    }
+    prevFocusRef.current = focusedJellyfishId;
+  }, [focusedJellyfishId]);
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{ dist: number; midX: number; midY: number } | null>(null);
@@ -150,12 +182,24 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     onFoodCountRef.current?.(sim.foods.length);
   }, [feedSignal]);
 
+  // Targeted single-bite feed slightly above a tapped/inspected jellyfish
+  useEffect(() => {
+    if (feedTargetSignal.seq === 0) return;
+    const sim = simRef.current;
+    if (!sim) return;
+    const target = sim.jellyfish.find((j) => j.id === feedTargetSignal.id);
+    if (!target) return;
+    dropFood(sim, target.x + (Math.random() - 0.5) * 10, Math.max(18, target.y - 28), 1);
+    onFoodCountRef.current?.(sim.foods.length);
+  }, [feedTargetSignal]);
+
   useEffect(() => {
     if (zoomSignal.seq === 0) return;
     const sim = simRef.current;
     if (!sim) return;
+    focusZoomTargetRef.current = null;
     sim.zoom = Math.max(0.42, Math.min(2.4, zoomSignal.target));
-    if (Math.abs(sim.zoom - 1) < 0.03 && sim.lastExpansionSynced === 1) {
+    if (Math.abs(sim.zoom - 1) < 0.03 && sim.lastExpansionSynced === 1 && sim.focusedJellyfishId === null) {
       sim.cameraX = sim.worldWidth * 0.5;
       sim.cameraY = sim.worldHeight * 0.5;
     }
@@ -249,6 +293,21 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       const currentPersisted = persistedRef.current;
 
       if (sim && sprites) {
+        sim.focusedJellyfishId = focusedJellyfishIdRef.current;
+
+        if (focusZoomTargetRef.current !== null) {
+          const zDiff = focusZoomTargetRef.current - sim.zoom;
+          if (Math.abs(zDiff) < 0.01) {
+            sim.zoom = focusZoomTargetRef.current;
+            focusZoomTargetRef.current = null;
+            clampCamera(sim);
+            onZoomChangedRef.current(sim.zoom);
+          } else {
+            sim.zoom += zDiff * Math.min(1, Math.max(0.001, dt) * 4.5);
+            clampCamera(sim);
+          }
+        }
+
         stepSimulation(sim, currentPersisted, dt, {
           serverAuthoritative: serverConnectedRef.current,
           onEatSound: (isFav) => {
@@ -324,10 +383,13 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     const before = screenToWorld(sim, sx, sy);
     const zoomFactor = e.deltaY < 0 ? 1.1 : 0.91;
     const nextZoom = Math.max(0.42, Math.min(2.4, sim.zoom * zoomFactor));
+    focusZoomTargetRef.current = null;
     sim.zoom = nextZoom;
 
-    sim.cameraX = before.x - (sx - sim.viewportWidth * 0.5) / sim.zoom;
-    sim.cameraY = before.y - (sy - sim.viewportHeight * 0.5) / sim.zoom;
+    if (sim.focusedJellyfishId === null) {
+      sim.cameraX = before.x - (sx - sim.viewportWidth * 0.5) / sim.zoom;
+      sim.cameraY = before.y - (sy - sim.viewportHeight * 0.5) / sim.zoom;
+    }
     clampCamera(sim);
     onZoomChanged(sim.zoom);
   };
@@ -370,36 +432,6 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       lastTime: now,
       movedDist: 0,
     };
-
-    clearLongPressTimer();
-    if (!isPanGesture) {
-      longPressTimerRef.current = window.setTimeout(() => {
-        const g = gestureRef.current;
-        const currentSim = simRef.current;
-        if (!g.active || g.movedDist >= 10 || !currentSim) return;
-        const worldPos = screenToWorld(currentSim, g.startX, g.startY);
-        const target = findJellyfishAt(currentSim, worldPos.x, worldPos.y);
-        if (target) {
-          g.longPressed = true;
-          g.active = false;
-          onSelectJellyfishRef.current({
-            id: target.id,
-            name: target.name,
-            isFavorite: target.isFavorite,
-            isBaby: target.isBaby,
-            variant: target.variant,
-            paletteId: target.paletteId,
-            stage: target.stage,
-            growthProgress: target.growthProgress,
-            fullness: target.fullness,
-            vitality: target.vitality,
-            ageSeconds: target.ageSeconds,
-            maxLifespanDays: target.maxLifespanDays,
-            reproCooldownSeconds: target.reproCooldown,
-          });
-        }
-      }, 520);
-    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -447,6 +479,9 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     }
 
     if (g.mode === 'pan') {
+      if (g.movedDist >= 10 && sim.focusedJellyfishId !== null) {
+        onFocusJellyfishRef.current(null);
+      }
       sim.cameraX -= dx / sim.zoom;
       sim.cameraY -= dy / sim.zoom;
       clampCamera(sim);
@@ -475,24 +510,31 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     const sim = simRef.current;
     if (g.active && !g.longPressed && sim && g.mode === 'water' && g.movedDist < 12) {
       const worldPos = screenToWorld(sim, g.startX, g.startY);
-      const tappedCorpse = findCorpseAt(sim, worldPos.x, worldPos.y);
-      if (tappedCorpse) {
-        onSelectCorpseRef.current({
-          id: tappedCorpse.id,
-          name: tappedCorpse.name,
-          stage: tappedCorpse.stage,
-          paletteId: tappedCorpse.paletteId,
-          xRatio: tappedCorpse.xRatio,
-          y: tappedCorpse.y,
-          settled: tappedCorpse.settled,
-          tiltAngle: tappedCorpse.tiltAngle,
-          diedAt: tappedCorpse.diedAt,
-          ageDays: tappedCorpse.ageDays,
-          cause: tappedCorpse.cause,
-        });
-      } else if (sim.foods.length < MAX_ACTIVE_FOOD) {
-        dropFood(sim, worldPos.x, worldPos.y, 2);
-        onFoodCountRef.current?.(sim.foods.length);
+      const tappedJellyfish = findJellyfishAt(sim, worldPos.x, worldPos.y);
+      if (tappedJellyfish) {
+        onInspectJellyfishRef.current(tappedJellyfish.id);
+      } else {
+        const tappedCorpse = findCorpseAt(sim, worldPos.x, worldPos.y);
+        if (tappedCorpse) {
+          onSelectCorpseRef.current({
+            id: tappedCorpse.id,
+            name: tappedCorpse.name,
+            stage: tappedCorpse.stage,
+            paletteId: tappedCorpse.paletteId,
+            xRatio: tappedCorpse.xRatio,
+            y: tappedCorpse.y,
+            settled: tappedCorpse.settled,
+            tiltAngle: tappedCorpse.tiltAngle,
+            diedAt: tappedCorpse.diedAt,
+            ageDays: tappedCorpse.ageDays,
+            cause: tappedCorpse.cause,
+          });
+        } else if (inspectedJellyfishIdRef.current !== null) {
+          onInspectJellyfishRef.current(null);
+        } else if (sim.foods.length < MAX_ACTIVE_FOOD) {
+          dropFood(sim, worldPos.x, worldPos.y, 2);
+          onFoodCountRef.current?.(sim.foods.length);
+        }
       }
     }
     g.active = false;

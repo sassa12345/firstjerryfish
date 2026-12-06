@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -20,7 +21,10 @@ import {
 import type { CreaturePaletteId, PersistedState } from './src/aquarium/types.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const HAS_BUILT_DIST = fsSync.existsSync(path.resolve(process.cwd(), 'dist', 'index.html'));
+const IS_PRODUCTION =
+  process.env.NODE_ENV === 'production' ||
+  (process.env.npm_lifecycle_event === 'start' && HAS_BUILT_DIST);
 
 const BASE_DATA_DIR = path.resolve(process.cwd(), process.env.TANK_DATA_DIR || './data');
 const STATE_FILE = path.resolve(BASE_DATA_DIR, 'tank-state.json');
@@ -93,15 +97,19 @@ async function startServer(): Promise<void> {
 
   // Continuous 24/7 server-side aquarium simulation loop (ticks every 2 seconds)
   const simInterval = setInterval(() => {
-    const now = Date.now();
-    const dtSeconds = Math.max(0.5, Math.min(30, (now - liveState.lastSavedAt) / 1000));
-    const result = stepHeadlessEcology(liveState, dtSeconds);
-    liveState = result.state;
-    broadcastState();
+    try {
+      const now = Date.now();
+      const dtSeconds = Math.max(0.5, Math.min(30, (now - liveState.lastSavedAt) / 1000));
+      const result = stepHeadlessEcology(liveState, dtSeconds);
+      liveState = result.state;
+      broadcastState();
 
-    if (result.eventOccurred || now - lastDiskSaveAt >= 15000) {
-      lastDiskSaveAt = now;
-      void persistStateToDisk(liveState);
+      if (result.eventOccurred || now - lastDiskSaveAt >= 15000) {
+        lastDiskSaveAt = now;
+        void persistStateToDisk(liveState);
+      }
+    } catch (err) {
+      console.error('Simulation loop tick error:', err);
     }
   }, 2000);
 
@@ -114,7 +122,7 @@ async function startServer(): Promise<void> {
         sseClients.delete(client);
       }
     }
-  }, 25000);
+  }, 20000);
 
   const app = express();
   const httpServer = http.createServer(app);
@@ -122,7 +130,12 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, simulationRunning: true, livingCount: liveState.jellyfish.length });
+    res.json({
+      ok: true,
+      simulationRunning: true,
+      livingCount: liveState.jellyfish.length,
+      uptimeSeconds: Math.floor(process.uptime()),
+    });
   });
 
   app.get('/api/tank', (_req: Request, res: Response) => {
@@ -130,9 +143,11 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/tank/stream', (req: Request, res: Response) => {
+    req.socket?.setNoDelay?.(true);
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
     sseClients.add(res);
@@ -501,6 +516,12 @@ async function startServer(): Promise<void> {
 
   process.on('SIGINT', () => void gracefulShutdown());
   process.on('SIGTERM', () => void gracefulShutdown());
+  process.on('uncaughtException', (err) => {
+    console.error('Uncaught exception in aquarium server:', err);
+  });
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled rejection in aquarium server:', reason);
+  });
 }
 
 void startServer();

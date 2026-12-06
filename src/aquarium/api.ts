@@ -46,22 +46,124 @@ export function subscribeTankStream(
   onUpdate: (state: PersistedState) => void,
   onStatusChange: (connected: boolean) => void
 ): () => void {
-  const es = new EventSource('/api/tank/stream');
-  es.onopen = () => onStatusChange(true);
-  es.onmessage = (ev) => {
-    try {
-      const parsed = JSON.parse(ev.data) as unknown;
-      onUpdate(sanitizePersistedState(parsed));
-      onStatusChange(true);
-    } catch {
-      // ignore malformed event
+  let disposed = false;
+  let es: EventSource | null = null;
+  let reconnectTimer: number | null = null;
+  let retryDelayMs = 2000;
+  let lastMessageAt = Date.now();
+
+  const clearReconnect = () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
     }
   };
-  es.onerror = () => {
-    onStatusChange(false);
+
+  const closeCurrent = () => {
+    if (es) {
+      es.onopen = null;
+      es.onmessage = null;
+      es.onerror = null;
+      es.close();
+      es = null;
+    }
   };
+
+  const scheduleReconnect = (delayMs?: number) => {
+    if (disposed || reconnectTimer !== null) return;
+    const wait = delayMs ?? retryDelayMs;
+    retryDelayMs = Math.min(15000, Math.round(retryDelayMs * 1.6));
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, wait);
+  };
+
+  const connect = () => {
+    if (disposed) return;
+    clearReconnect();
+    closeCurrent();
+
+    const nextEs = new EventSource('/api/tank/stream');
+    es = nextEs;
+
+    nextEs.onopen = () => {
+      if (disposed || es !== nextEs) return;
+      retryDelayMs = 2000;
+      lastMessageAt = Date.now();
+      onStatusChange(true);
+    };
+
+    nextEs.onmessage = (ev) => {
+      if (disposed || es !== nextEs) return;
+      lastMessageAt = Date.now();
+      retryDelayMs = 2000;
+      try {
+        const parsed = JSON.parse(ev.data) as unknown;
+        onUpdate(sanitizePersistedState(parsed));
+        onStatusChange(true);
+      } catch {
+        // ignore malformed event
+      }
+    };
+
+    nextEs.onerror = () => {
+      if (disposed || es !== nextEs) return;
+      onStatusChange(false);
+      // Force close and manually reconnect with backoff so proxies/sleep never strand EventSource
+      closeCurrent();
+      scheduleReconnect();
+    };
+  };
+
+  const recoverNow = () => {
+    if (disposed) return;
+    void fetchServerTankState().then((latest) => {
+      if (!disposed && latest) {
+        lastMessageAt = Date.now();
+        onUpdate(latest);
+        onStatusChange(true);
+      }
+    });
+    if (!es || es.readyState === EventSource.CLOSED) {
+      retryDelayMs = 2000;
+      connect();
+    }
+  };
+
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      recoverNow();
+    }
+  };
+
+  const handleOnline = () => {
+    recoverNow();
+  };
+
+  // Watchdog: if SSE silently stalled (e.g. half-open tablet sleep socket), recycle it
+  const watchdogId = window.setInterval(() => {
+    if (disposed) return;
+    if (document.visibilityState === 'visible' && Date.now() - lastMessageAt > 14000) {
+      recoverNow();
+      if (es) {
+        retryDelayMs = 2000;
+        connect();
+      }
+    }
+  }, 15000);
+
+  document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('online', handleOnline);
+  connect();
+
   return () => {
-    es.close();
+    disposed = true;
+    clearReconnect();
+    window.clearInterval(watchdogId);
+    document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('online', handleOnline);
+    closeCurrent();
   };
 }
 

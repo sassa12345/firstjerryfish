@@ -82,8 +82,8 @@ export function transformBellPoint(
   }
 
   // Slow organic gelatinous ripple (slower underwater feel)
-  dx += Math.sin(j.swayPhase * 0.55 + nx * 2.0 - ny * 2.4) * (0.28 + ny * 0.75);
-  dy += Math.cos(j.swayPhase * 0.45 + nx * 1.7) * (0.15 + ny * 0.35);
+  dx += Math.sin(j.swayPhase * 0.42 + nx * 2.0 - ny * 2.4) * (0.24 + ny * 0.65);
+  dy += Math.cos(j.swayPhase * 0.35 + nx * 1.7) * (0.12 + ny * 0.3);
 
   // Soft trailing lag on lateral drift
   const lateralLag = Math.max(-4.5, Math.min(4.5, -j.vx * 0.11)) * Math.pow(ny, 1.4);
@@ -92,10 +92,10 @@ export function transformBellPoint(
   // Subtle tremble only right after overfeeding/startle (excluded from tentacle anchors to prevent whip)
   let trembleX = 0;
   let trembleY = 0;
-  if (includeTremble && j.tuckedTimer > 15) {
-    const strength = Math.min(1, (j.tuckedTimer - 15) / 4);
-    trembleX = Math.sin(time * 32 + ny * 4) * 0.85 * strength;
-    trembleY = Math.cos(time * 28 + nx * 3) * 0.6 * strength;
+  if (includeTremble && j.tuckedTimer > 4.2) {
+    const strength = Math.min(1, (j.tuckedTimer - 4.2) / 2.0);
+    trembleX = Math.sin(time * 28 + ny * 4) * 0.75 * strength;
+    trembleY = Math.cos(time * 24 + nx * 3) * 0.52 * strength;
   }
 
   const tilt = computeJellyfishTilt(j);

@@ -105,6 +105,11 @@ export interface JellyfishEntity {
   pulseSpeed: number;
   swayPhase: number;
   wanderSeed: number;
+  headingBias: number;
+  headingTimer: number;
+  pulsePauseTimer: number;
+  pulseTempoJitter: number;
+  preferredDepthDrift: number;
   preferredXRatio: number;
   preferredDepthRatio: number;
   tuckedTimer: number;
@@ -150,6 +155,8 @@ export interface AmbientFishEntity {
   glowColor: string;
 }
 
+export type ShrimpBehaviorState = 'forage' | 'walk' | 'swim' | 'dart';
+
 export interface AmbientShrimpEntity {
   id: number;
   x: number;
@@ -157,14 +164,38 @@ export interface AmbientShrimpEntity {
   vx: number;
   vy: number;
   facing: 1 | -1;
+  state: ShrimpBehaviorState;
+  stateTimer: number;
   walkPhase: number;
+  antennaPhase: number;
+  pitchAngle: number;
+  hoverHeight: number;
   dartCooldown: number;
   dartTimer: number;
   wanderSeed: number;
   targetX: number;
 }
 
-export type RareVisitorKind = 'anglerfish' | 'sunfish' | 'shark';
+export type PhantomDrifterKind = 'sea_angel';
+
+export interface PhantomDrifterEntity {
+  id: number;
+  kind: PhantomDrifterKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  targetAngle: number;
+  turnTimer: number;
+  phase: number;
+  shimmerOffset: number;
+  scale: number;
+  zDepth: number;
+  preferredDepthRatio: number;
+}
+
+export type RareVisitorKind = 'anglerfish' | 'sunfish' | 'shark' | 'tuna';
 
 export interface RareVisitorEntity {
   id: number;
@@ -180,6 +211,53 @@ export interface RareVisitorEntity {
   targetJellyId: number | null;
   hasEaten: boolean;
   speed: number;
+}
+
+export interface SardineEntity {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  swimPhase: number;
+  shimmerPhase: number;
+  bankAngle: number;
+  preferredDepthRatio: number;
+  scale: number;
+  zDepth: number;
+  wanderSeed: number;
+  isHooked?: boolean;
+}
+
+export type FishingPhase = 'lowering' | 'waiting' | 'hooked' | 'reeling';
+
+export interface FishingLineState {
+  id: number;
+  x: number;
+  hookX: number;
+  hookY: number;
+  targetDepthY: number;
+  phase: FishingPhase;
+  timer: number;
+  lineSwayPhase: number;
+  swayOffset: number;
+  lureGlint: number;
+  targetSardineId: number | null;
+  strugglePhase: number;
+  hookedFishAngle: number;
+  nibbleCount: number;
+}
+
+export interface SeabedSiltParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  glyph: '·' | '.';
 }
 
 export interface AmbientAnemoneEntity {
@@ -332,12 +410,18 @@ export interface TankSimulationState {
   corpses: CorpseEntity[];
   ambientFish: AmbientFishEntity[];
   ambientShrimp: AmbientShrimpEntity[];
+  sardines: SardineEntity[];
+  phantomDrifters: PhantomDrifterEntity[];
   rareVisitor: RareVisitorEntity | null;
   rareVisitorTimer: number;
   sharkCooldownTimer: number;
+  fishingEvent: FishingLineState | null;
+  fishingTimer: number;
+  focusedJellyfishId: number | null;
   ambientAnemones: AmbientAnemoneEntity[];
   seabedVents: SeabedVent[];
   tubeWorms: TubeWormCluster[];
+  seabedSilt: SeabedSiltParticle[];
   biolumPlankton: BiolumPlankton[];
   currentWisps: DeepCurrentWisp[];
   seaweed: SeaweedStrand[];

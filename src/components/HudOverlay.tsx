@@ -1,5 +1,8 @@
 import React, { useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
   Download,
   Eye,
   EyeOff,
@@ -51,11 +54,14 @@ interface HudOverlayProps {
   hudShift: { x: number; y: number };
   pendingCorpseRemoval: PersistedCorpseSnapshot | null;
   pendingKillJellyfish: PersistedJellyfishSnapshot | null;
+  inspectedJellyfish: PersistedJellyfishSnapshot | null;
+  focusedJellyfish: PersistedJellyfishSnapshot | null;
   serverSyncState: 'connecting' | 'live' | 'offline';
   onToggleHud: () => void;
   onOpenDrawer: () => void;
   onCloseDrawer: () => void;
   onFeed: () => void;
+  onFeedTarget: (jellyfishId: number) => void;
   onAdoptJellyfish: () => void;
   onZoomStep: (nextZoom: number) => void;
   onTogglePanMode: () => void;
@@ -66,6 +72,8 @@ interface HudOverlayProps {
     id: number,
     patch: { name?: string; paletteId?: CreaturePaletteId; isFavorite?: boolean }
   ) => void;
+  onInspectJellyfish: (jellyfishId: number | null) => void;
+  onFocusJellyfish: (jellyfishId: number | null) => void;
   onImportState: (next: PersistedState) => void;
   onResetTank: () => void;
   onRequestRemoveCorpse: (corpse: PersistedCorpseSnapshot) => void;
@@ -99,6 +107,23 @@ function formatDeathCause(cause: DeathCause): string {
   return '飢餓';
 }
 
+function getFullnessStatus(fullness: number): {
+  label: string;
+  barClass: string;
+  textClass: string;
+} {
+  if (fullness >= 80) {
+    return { label: '満腹', barClass: 'bg-[#64f5c8]/85', textClass: 'text-[#64f5c8]' };
+  }
+  if (fullness >= 45) {
+    return { label: '良好', barClass: 'bg-[#38f2ff]/80', textClass: 'text-[#8ceeff]' };
+  }
+  if (fullness >= 20) {
+    return { label: '空腹', barClass: 'bg-amber-300/85', textClass: 'text-amber-200' };
+  }
+  return { label: '飢餓注意', barClass: 'bg-rose-400/90', textClass: 'text-rose-200' };
+}
+
 export const HudOverlay: React.FC<HudOverlayProps> = ({
   persisted,
   hudVisible,
@@ -111,11 +136,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   hudShift,
   pendingCorpseRemoval,
   pendingKillJellyfish,
+  inspectedJellyfish,
+  focusedJellyfish,
   serverSyncState,
   onToggleHud,
   onOpenDrawer,
   onCloseDrawer,
   onFeed,
+  onFeedTarget,
   onAdoptJellyfish,
   onZoomStep,
   onTogglePanMode,
@@ -123,6 +151,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onToggleFullscreen,
   onUpdateSettings,
   onUpdateJellyfish,
+  onInspectJellyfish,
+  onFocusJellyfish,
   onImportState,
   onResetTank,
   onRequestRemoveCorpse,
@@ -147,6 +177,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const periodLabel = TIME_THEMES[resolvedPeriod].labelJa;
   const zoomPct = Math.round(zoom * 100);
   const isFoodFull = activeFoodCount >= MAX_ACTIVE_FOOD;
+  const topLeftCardOpen =
+    Boolean(inspectedJellyfish || focusedJellyfish) && !drawerOpen && !pendingKillJellyfish;
+
+  const cycleFocusedJellyfish = (direction: -1 | 1) => {
+    if (!focusedJellyfish || persisted.jellyfish.length === 0) return;
+    const idx = persisted.jellyfish.findIndex((j) => j.id === focusedJellyfish.id);
+    const nextIdx =
+      idx === -1
+        ? 0
+        : (idx + direction + persisted.jellyfish.length) % persisted.jellyfish.length;
+    onFocusJellyfish(persisted.jellyfish[nextIdx].id);
+  };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -176,7 +218,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         {/* Top Row */}
         <div className="flex items-start justify-between gap-4">
           {favorite ? (
-            <div className="space-y-1.5 text-[#d8ecfa]/85">
+            <div
+              className={`space-y-1.5 text-[#d8ecfa]/85 transition-opacity duration-200 ${
+                topLeftCardOpen ? 'opacity-0' : 'opacity-100'
+              }`}
+            >
               <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 text-sm">
                 <span className="font-semibold tracking-wide text-[#eef8ff]">
                   {favorite.isFavorite ? `★ ${favorite.name}` : favorite.name}
@@ -238,7 +284,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           )}
 
           <p className="hidden md:block text-xs text-[#7fa4c4]/70 tracking-wide text-right">
-            タップで給餌 · 長押しで個体選択 · ドラッグで水流
+            クラゲタップで空腹確認 · 水中タップで給餌 · ドラッグで水流
           </p>
         </div>
 
@@ -361,6 +407,169 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           オフライン — ローカルキャッシュで動作中
         </div>
       )}
+
+      {/* Tapped Jellyfish Hunger Gauge Card (works even when main HUD is hidden) */}
+      {inspectedJellyfish && !drawerOpen && !pendingKillJellyfish && (() => {
+        const fullnessPct = Math.max(0, Math.min(100, Math.round(inspectedJellyfish.fullness)));
+        const vitalityPct = Math.max(0, Math.min(100, Math.round(inspectedJellyfish.vitality)));
+        const ageDays = Math.floor(inspectedJellyfish.ageSeconds / 86400);
+        const maxDays = Math.round(inspectedJellyfish.maxLifespanDays);
+        const status = getFullnessStatus(inspectedJellyfish.fullness);
+        const isFocused = focusedJellyfish?.id === inspectedJellyfish.id;
+        const pal = CREATURE_PALETTES[inspectedJellyfish.paletteId];
+
+        return (
+          <div
+            style={{ transform: `translate3d(${hudShift.x}px, ${hudShift.y}px, 0)` }}
+            className="fixed top-4 left-4 sm:top-6 sm:left-6 z-30 w-[min(90vw,20.5rem)] rounded-xl bg-[#040e1c]/88 backdrop-blur-md border border-[#38f2ff]/25 shadow-xl shadow-black/50 p-3.5 text-[#dcecf8] space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: pal.primary, boxShadow: `0 0 8px ${pal.glow}` }}
+                  />
+                  <span className="text-sm font-semibold text-[#eef8ff] truncate">
+                    {inspectedJellyfish.isFavorite ? `★ ${inspectedJellyfish.name}` : inspectedJellyfish.name}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[#88aecb] font-mono-aa tabular-nums">
+                  {inspectedJellyfish.isBaby ? 'こども' : GROWTH_STAGE_LABELS[inspectedJellyfish.stage]} ·{' '}
+                  {ageDays}/{maxDays}日 · 元気 {vitalityPct}%
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onInspectJellyfish(null)}
+                className="min-h-[36px] min-w-[36px] -mr-1 -mt-1 flex items-center justify-center rounded-lg text-[#7fa4c4] hover:text-white hover:bg-white/8 transition-colors"
+                aria-label="個体ゲージを閉じる"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#9dc2de]">空腹ゲージ</span>
+                <div className="flex items-center gap-2 font-mono-aa tabular-nums">
+                  <span className={status.textClass}>{status.label}</span>
+                  <span className="text-[#eef8ff] font-medium">{fullnessPct}%</span>
+                </div>
+              </div>
+              <div className="w-full h-2 rounded-full bg-[#0d2238] overflow-hidden border border-white/6">
+                <div
+                  className={`h-full transition-all duration-300 ${status.barClass}`}
+                  style={{ width: `${fullnessPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => onFocusJellyfish(isFocused ? null : inspectedJellyfish.id)}
+                className={`min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+                  isFocused
+                    ? 'bg-[#103052] border-[#38f2ff]/45 text-[#9ef6ff]'
+                    : 'bg-[#071629] border-white/10 text-[#cbe3f6] hover:border-[#38f2ff]/35 hover:text-white'
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                <span>{isFocused ? 'フォーカス解除' : 'フォーカス'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onFeedTarget(inspectedJellyfish.id)}
+                disabled={isFoodFull}
+                className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium bg-[#082238] border border-[#38f2ff]/30 text-[#7ff6ff] hover:bg-[#0d304d] disabled:opacity-40 transition-colors whitespace-nowrap"
+              >
+                餌
+              </button>
+
+              {!inspectedJellyfish.isFavorite && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateJellyfish(inspectedJellyfish.id, { isFavorite: true })}
+                  className="min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs bg-[#071629] border border-white/10 text-[#ffe38f] hover:border-[#ffe38f]/40 transition-colors flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Star className="w-3.5 h-3.5" />
+                  <span>お気に入り</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onRequestKillJellyfish(inspectedJellyfish)}
+                className="min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs bg-[#071629] border border-white/8 text-[#91b1cc] hover:border-rose-400/35 hover:text-rose-200 transition-colors flex items-center gap-1 whitespace-nowrap ml-auto"
+              >
+                <Skull className="w-3.5 h-3.5" />
+                <span>見送る</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Minimal Focus Camera Control Bar */}
+      {focusedJellyfish && !inspectedJellyfish && !drawerOpen && !pendingKillJellyfish && (() => {
+        const fullnessPct = Math.max(0, Math.min(100, Math.round(focusedJellyfish.fullness)));
+        const status = getFullnessStatus(focusedJellyfish.fullness);
+        return (
+          <div
+            style={{ transform: `translate3d(${hudShift.x}px, ${hudShift.y}px, 0)` }}
+            className="fixed top-4 left-4 sm:top-6 sm:left-6 z-30 max-w-[92vw] rounded-xl bg-[#040e1c]/82 backdrop-blur-md border border-[#38f2ff]/22 shadow-lg shadow-black/45 px-2.5 py-1.5 flex items-center gap-2 text-xs text-[#dcecf8]"
+          >
+            <button
+              type="button"
+              onClick={() => cycleFocusedJellyfish(-1)}
+              className="min-h-[38px] min-w-[36px] flex items-center justify-center rounded-lg text-[#9ec4df] hover:text-white hover:bg-white/8 transition-colors shrink-0"
+              aria-label="前のクラゲにフォーカス"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onInspectJellyfish(focusedJellyfish.id)}
+              className="min-h-[38px] px-1.5 flex items-center gap-2.5 rounded-lg hover:bg-white/6 transition-colors min-w-0"
+            >
+              <span className="font-medium text-[#eef8ff] truncate max-w-[8rem] sm:max-w-[11rem]">
+                {focusedJellyfish.name}
+              </span>
+              <span className="w-12 h-1.5 rounded-full bg-[#0d2238] overflow-hidden shrink-0">
+                <span
+                  className={`block h-full ${status.barClass}`}
+                  style={{ width: `${fullnessPct}%` }}
+                />
+              </span>
+              <span className="font-mono-aa tabular-nums text-[11px] text-[#9ec4df] shrink-0">
+                {fullnessPct}%
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => cycleFocusedJellyfish(1)}
+              className="min-h-[38px] min-w-[36px] flex items-center justify-center rounded-lg text-[#9ec4df] hover:text-white hover:bg-white/8 transition-colors shrink-0"
+              aria-label="次のクラゲにフォーカス"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+
+            <div className="w-px h-4 bg-[#38f2ff]/15 shrink-0" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => onFocusJellyfish(null)}
+              className="min-h-[38px] px-2.5 py-1 rounded-lg text-xs text-[#7ff6ff] hover:bg-[#38f2ff]/12 transition-colors whitespace-nowrap shrink-0"
+            >
+              フォーカス解除
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Persistent discreet bottom-right UI show/hide toggle button */}
       {!drawerOpen && (
@@ -532,6 +741,22 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
+                            onClick={() => {
+                              const nextId = focusedJellyfish?.id === j.id ? null : j.id;
+                              onFocusJellyfish(nextId);
+                              if (nextId !== null) onCloseDrawer();
+                            }}
+                            className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md transition-colors ${
+                              focusedJellyfish?.id === j.id
+                                ? 'text-[#7ff6ff] bg-[#38f2ff]/12'
+                                : 'text-[#5b7e99] hover:text-[#9ef6ff]'
+                            }`}
+                            aria-label={`${j.name}にカメラをフォーカス`}
+                          >
+                            <Crosshair className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => onUpdateJellyfish(j.id, { isFavorite: true })}
                             className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md transition-colors ${
                               j.isFavorite
@@ -684,6 +909,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       : 'オフライン一時モード'}
                   </span>
                 </div>
+                <p className="text-[11px] text-[#6d91ad] leading-relaxed">
+                  自宅PC常時起動: npm run build && npm start（環境変数不要）
+                </p>
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"

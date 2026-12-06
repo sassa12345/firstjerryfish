@@ -23,8 +23,10 @@ import {
   PersistedCorpseSnapshot,
   PersistedJellyfishSnapshot,
   PersistedState,
+  PhantomDrifterEntity,
   RareVisitorEntity,
   RareVisitorKind,
+  SardineEntity,
   SeabedVent,
   TankExpansion,
   TankSimulationState,
@@ -131,13 +133,18 @@ function spawnJellyfishFromSnapshot(
     x,
     y,
     vx: 0,
-    vy: -1.8,
+    vy: -0.9,
     angle: -Math.PI / 2 + (((snap.id * 0.6180339887) % 1) - 0.5) * 1.2,
     targetAngle: -Math.PI / 2,
     pulsePhase: (snap.id * 0.31) % 1,
-    pulseSpeed: snap.isBaby ? 0.23 : 0.18,
+    pulseSpeed: snap.isBaby ? 0.14 : 0.105,
     swayPhase: snap.id * 1.4,
     wanderSeed: snap.id * 2.39996,
+    headingBias: (((snap.id * 0.75487) % 1) - 0.5) * 1.6,
+    headingTimer: 2.0 + ((snap.id * 1.93) % 5.5),
+    pulsePauseTimer: (snap.id * 0.67) % 1.8,
+    pulseTempoJitter: 0.85 + ((snap.id * 0.43) % 0.3),
+    preferredDepthDrift: (((snap.id * 0.3819) % 1) - 0.5) * 0.16,
     preferredXRatio: zone.xRatio,
     preferredDepthRatio: zone.depthRatio,
     tuckedTimer: 0,
@@ -221,15 +228,83 @@ function createAmbientShrimp(
     return {
       id: 740 + i,
       x,
-      y: seabedY - 5 - (i % 2) * 3,
-      vx: facing * 6,
+      y: seabedY - 4 - (i % 2) * 2,
+      vx: 0,
       vy: 0,
       facing,
+      state: i % 2 === 0 ? 'forage' : 'walk',
+      stateTimer: 1.4 + i * 1.1,
       walkPhase: i * 1.4,
-      dartCooldown: 4 + i * 2.7,
+      antennaPhase: i * 2.1,
+      pitchAngle: facing * 0.12,
+      hoverHeight: 0,
+      dartCooldown: 5 + i * 2.7,
       dartTimer: 0,
       wanderSeed: i * 2.1 + 0.4,
-      targetX: worldWidth * (0.1 + ((i * 0.47 + 0.2) % 0.8)),
+      targetX: Math.max(30, Math.min(worldWidth - 30, x + facing * (38 + i * 14))),
+    };
+  });
+}
+
+function createSardines(
+  worldWidth: number,
+  seabedY: number,
+  expansion: TankExpansion
+): SardineEntity[] {
+  const count = Math.min(26, Math.max(12, Math.round(14 * expansion)));
+  const centerX = worldWidth * 0.6;
+  const centerY = seabedY * 0.34;
+  return Array.from({ length: count }, (_, i) => {
+    const col = i % 6;
+    const row = Math.floor(i / 6);
+    const angle = Math.PI + (Math.random() - 0.5) * 0.25;
+    const speed = 15 + Math.random() * 3;
+    return {
+      id: 620 + i,
+      x: Math.max(36, Math.min(worldWidth - 36, centerX + (col - 2.5) * 18 + (Math.random() - 0.5) * 8)),
+      y: Math.max(36, Math.min(seabedY - 64, centerY + (row - 1.2) * 14 + (Math.random() - 0.5) * 8)),
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      angle,
+      swimPhase: i * 0.9,
+      shimmerPhase: i * 1.3,
+      bankAngle: 0,
+      preferredDepthRatio: 0.28 + (row % 3) * 0.08,
+      scale: 0.88 + (i % 3) * 0.08,
+      zDepth: 0.62 + (i % 4) * 0.09,
+      wanderSeed: i * 1.73,
+      isHooked: false,
+    };
+  });
+}
+
+function createPhantomDrifters(
+  worldWidth: number,
+  seabedY: number,
+  expansion: TankExpansion
+): PhantomDrifterEntity[] {
+  // Keep only delicate pelagic sea angels (no other jellyfish species)
+  const count = expansion > 1.5 ? 2 : 1;
+  return Array.from({ length: count }, (_, i) => {
+    const x = worldWidth * (i === 0 ? 0.28 : 0.72);
+    const depth = 0.34 + i * 0.2;
+    const y = seabedY * depth;
+    const angle = (i % 2 === 0 ? 0.08 : Math.PI - 0.08) + (Math.random() - 0.5) * 0.25;
+    return {
+      id: 780 + i,
+      kind: 'sea_angel',
+      x,
+      y,
+      vx: Math.cos(angle) * 4,
+      vy: Math.sin(angle) * 2,
+      angle,
+      targetAngle: angle,
+      turnTimer: 5 + i * 3.1,
+      phase: i * 1.7,
+      shimmerOffset: i * 2.1,
+      scale: 0.96,
+      zDepth: 0.64 + i * 0.12,
+      preferredDepthRatio: depth,
     };
   });
 }
@@ -398,12 +473,18 @@ export function createInitialSimulation(
     corpses,
     ambientFish: createAmbientFish(worldWidth, seabedY, expansion),
     ambientShrimp: createAmbientShrimp(worldWidth, seabedY, expansion),
+    sardines: createSardines(worldWidth, seabedY, expansion),
+    phantomDrifters: createPhantomDrifters(worldWidth, seabedY, expansion),
     rareVisitor: null,
     rareVisitorTimer: 16 + Math.random() * 14,
-    sharkCooldownTimer: 110 + Math.random() * 80,
+    sharkCooldownTimer: 120 + Math.random() * 80,
+    fishingEvent: null,
+    fishingTimer: 22 + Math.random() * 18,
+    focusedJellyfishId: null,
     ambientAnemones: createAmbientAnemones(worldWidth, seabedY, expansion),
     seabedVents: createSeabedVents(expansion),
     tubeWorms: createTubeWorms(expansion),
+    seabedSilt: [],
     biolumPlankton: [],
     currentWisps: [],
     seaweed,
@@ -514,13 +595,18 @@ export function findJellyfishAt(
   worldX: number,
   worldY: number
 ): JellyfishEntity | null {
+  let best: JellyfishEntity | null = null;
+  let bestDist = 34;
   for (let i = state.jellyfish.length - 1; i >= 0; i--) {
     const j = state.jellyfish[i];
-    if (Math.hypot(j.x - worldX, j.y - worldY) < 26) {
-      return j;
+    const hitRadius = j.isBaby ? 24 : 32 + j.stage * 2;
+    const d = Math.hypot(j.x - worldX, j.y - worldY);
+    if (d < hitRadius && d < bestDist) {
+      bestDist = d;
+      best = j;
     }
   }
-  return null;
+  return best;
 }
 
 export function removeCorpseById(state: TankSimulationState, corpseId: number): boolean {
@@ -673,13 +759,35 @@ export function resizeSimulation(
 
   for (const s of state.ambientShrimp) {
     s.x = Math.max(24, Math.min(state.worldWidth - 24, s.x * rx));
-    s.y = state.seabedY - 6;
+    s.y = state.seabedY - 4 - s.hoverHeight;
     s.targetX = Math.max(24, Math.min(state.worldWidth - 24, s.targetX * rx));
+  }
+
+  for (const s of state.sardines) {
+    s.x = Math.max(24, Math.min(state.worldWidth - 24, s.x * rx));
+    s.y = Math.max(30, Math.min(state.seabedY - 52, s.y * ry));
+  }
+
+  for (const p of state.phantomDrifters) {
+    p.x = Math.max(36, Math.min(state.worldWidth - 36, p.x * rx));
+    p.y = Math.max(36, Math.min(state.seabedY - 48, p.y * ry));
   }
 
   if (state.rareVisitor) {
     state.rareVisitor.x *= rx;
     state.rareVisitor.y = Math.max(34, Math.min(state.seabedY - 44, state.rareVisitor.y * ry));
+  }
+
+  if (state.fishingEvent) {
+    state.fishingEvent.x *= rx;
+    state.fishingEvent.hookX *= rx;
+    state.fishingEvent.hookY *= ry;
+    state.fishingEvent.targetDepthY = Math.min(state.seabedY - 58, state.fishingEvent.targetDepthY * ry);
+  }
+
+  for (const silt of state.seabedSilt) {
+    silt.x *= rx;
+    silt.y = Math.min(state.seabedY - 1, silt.y * ry);
   }
 
   state.ambientAnemones = createAmbientAnemones(state.worldWidth, state.seabedY, expansion);
@@ -842,6 +950,10 @@ export function applyWaterSwipe(
     maxLife: 0.95,
   });
 
+  if (worldY > state.seabedY - 46) {
+    spawnSiltBurst(state, worldX, 4, clampedVx * 0.14);
+  }
+
   registerPokeNearJellyfish(state, worldX, worldY, 0.75);
 
   if (Math.random() < 0.68) {
@@ -941,16 +1053,44 @@ function spawnDeathMotes(state: TankSimulationState, x: number, y: number): void
   }
 }
 
+function spawnSiltBurst(
+  state: TankSimulationState,
+  x: number,
+  count: number,
+  driftVx = 0
+): void {
+  for (let i = 0; i < count; i++) {
+    if (state.seabedSilt.length >= 44) {
+      state.seabedSilt.shift();
+    }
+    const maxLife = 1.6 + Math.random() * 1.4;
+    state.seabedSilt.push({
+      x: x + (Math.random() - 0.5) * 14,
+      y: state.seabedY - 2 - Math.random() * 4,
+      vx: driftVx + (Math.random() - 0.5) * 16,
+      vy: -(6 + Math.random() * 10),
+      alpha: 0.35 + Math.random() * 0.25,
+      life: maxLife,
+      maxLife,
+      glyph: Math.random() < 0.5 ? '·' : '.',
+    });
+  }
+}
+
 export function sampleNaturalCurrentAt(
   state: TankSimulationState,
   x: number,
   y: number
 ): { fx: number; fy: number } {
   const yNorm = Math.max(0, Math.min(1, y / Math.max(1, state.seabedY)));
-  // Zero-mean counter-flowing circulation across depth bands so the tank never drifts one way
-  const layerDrift = Math.sin(state.time * 0.045 + yNorm * Math.PI * 1.8) * 3.2;
-  const eddyX = Math.sin(state.time * 0.032 + y * 0.014) * 1.4;
-  const eddyY = Math.cos(state.time * 0.038 + x * 0.0085) * 1.05;
+  // Multi-frequency slow abyssal drift with zero tank-wide bias
+  const layerDrift =
+    Math.sin(state.time * 0.023 + yNorm * Math.PI * 1.7) * 1.7 +
+    Math.cos(state.time * 0.014 + yNorm * 2.9 + x * 0.002) * 0.7;
+  const eddyX = Math.sin(state.time * 0.019 + y * 0.012 + x * 0.003) * 0.85;
+  const eddyY =
+    Math.cos(state.time * 0.021 + x * 0.0075) * 0.55 +
+    Math.sin(state.time * 0.013 + y * 0.009) * 0.35;
   return {
     fx: layerDrift + eddyX,
     fy: eddyY,
@@ -1195,6 +1335,7 @@ export function stepSimulation(
         c.vy = 0;
         c.settled = true;
         corpseSettledNow = true;
+        spawnSiltBurst(state, c.x, 5);
       }
     }
   }
@@ -1217,16 +1358,30 @@ export function stepSimulation(
   }
 
   stepAmbientFish(state, activity, dt);
+  stepSardines(state, activity, dt);
+  stepFishingEvent(state, dt, callbacks);
   stepAmbientShrimp(state, dt);
+  stepPhantomDrifters(state, dt);
   stepAmbientAnemones(state, dt);
   stepTubeWorms(state, dt);
   stepSeabedVents(state, dt);
+  stepSeabedSilt(state, dt);
   stepFood(state, dt);
   stepBubbles(state, dt, callbacks);
   stepMarineSnow(state, dt);
   stepBiolumPlankton(state, dt);
   stepCurrentWisps(state, dt);
   stepReactions(state, dt);
+
+  if (state.focusedJellyfishId !== null) {
+    const focused = state.jellyfish.find((j) => j.id === state.focusedJellyfishId);
+    if (focused) {
+      const trackLerp = Math.min(1, dt * 3.4);
+      state.cameraX += (focused.x - state.cameraX) * trackLerp;
+      state.cameraY += (focused.y - state.cameraY) * trackLerp;
+      clampCamera(state);
+    }
+  }
 }
 
 function stepSingleJellyfish(
@@ -1304,37 +1459,88 @@ function stepSingleJellyfish(
   const tuckRate = targetTuck > j.tuckFactor ? 3.8 : 0.68;
   j.tuckFactor += (targetTuck - j.tuckFactor) * Math.min(1, tuckRate * dt);
 
-  const baseHz = j.isBaby ? 0.22 : 0.17;
+  const baseHz = j.isBaby ? 0.135 : 0.102;
   const tuckSlow = 1 - j.tuckFactor * 0.35;
-  j.pulseSpeed = (baseHz + 0.05 * activity) * tuckSlow;
-  j.pulsePhase = (j.pulsePhase + j.pulseSpeed * dt) % 1;
-  j.swayPhase += dt * (0.65 + activity * 0.22);
 
-  // Real jellyfish contraction thrust + smooth low-drag glide between strokes
-  if (j.pulsePhase >= 0.04 && j.pulsePhase <= 0.28) {
+  if (j.pulsePauseTimer > 0 && j.tuckFactor < 0.2) {
+    j.pulsePauseTimer = Math.max(0, j.pulsePauseTimer - dt);
+    j.pulseSpeed = baseHz * 0.25;
+    // Settle into relaxed open-umbrella float while resting between pulses
+    j.pulsePhase = 0.88 + Math.sin(state.time * 0.6 + j.wanderSeed) * 0.04;
+  } else {
+    j.pulseSpeed = (baseHz + 0.028 * activity) * j.pulseTempoJitter * tuckSlow;
+    j.pulsePhase = (j.pulsePhase + j.pulseSpeed * dt) % 1;
+    if (j.pulsePhase < prevPhase) {
+      // Vary tempo each stroke and frequently rest briefly between beats so motion isn't metronomic
+      j.pulseTempoJitter = 0.76 + Math.random() * 0.48;
+      if (Math.random() < 0.48 && j.tuckFactor < 0.2) {
+        j.pulsePauseTimer = 0.9 + Math.random() * 2.9;
+      }
+    }
+  }
+  j.swayPhase += dt * (0.4 + activity * 0.15);
+
+  // Serene deep-sea contraction thrust + slow underwater coasting glide
+  if (j.pulsePauseTimer <= 0 && j.pulsePhase >= 0.04 && j.pulsePhase <= 0.28) {
     const strokeIntensity = Math.sin(((j.pulsePhase - 0.04) / 0.24) * Math.PI);
-    const thrust = (j.isFavorite ? 30 : 27) * activity * strokeIntensity * (1 - j.tuckFactor * 0.45);
+    const thrust = (j.isFavorite ? 19 : 17) * activity * strokeIntensity * (1 - j.tuckFactor * 0.45);
     j.vx += Math.cos(j.angle) * thrust * dt;
     j.vy += Math.sin(j.angle) * thrust * dt;
   }
 
-  if (prevPhase < 0.04 && j.pulsePhase >= 0.04) {
-    j.vx += Math.cos(j.angle) * 3.6 * activity * (1 - j.tuckFactor * 0.4);
-    j.vy += Math.sin(j.angle) * 3.6 * activity * (1 - j.tuckFactor * 0.4);
+  if (j.pulsePauseTimer <= 0 && prevPhase < 0.04 && j.pulsePhase >= 0.04) {
+    j.vx += Math.cos(j.angle) * 2.1 * activity * (1 - j.tuckFactor * 0.4);
+    j.vy += Math.sin(j.angle) * 2.1 * activity * (1 - j.tuckFactor * 0.4);
   }
 
-  j.vx *= Math.pow(0.68, dt);
-  j.vy *= Math.pow(0.62, dt);
-  const microBuoyancy = Math.sin(state.time * 0.7 + j.wanderSeed) * 0.75;
-  const tuckSink = j.tuckFactor * 2.2;
-  j.vy += (2.5 - activity * 0.4 + microBuoyancy + tuckSink) * dt;
+  // Shed a soft hydrodynamic vortex-ring wake behind the bell at contraction completion
+  if (
+    j.pulsePauseTimer <= 0 &&
+    prevPhase < 0.27 &&
+    j.pulsePhase >= 0.27 &&
+    state.currents.length < 18
+  ) {
+    const dirX = Math.cos(j.angle);
+    const dirY = Math.sin(j.angle);
+    const wakeDist = j.isBaby ? 12 : 18;
+    state.currents.push({
+      x: j.x - dirX * wakeDist,
+      y: j.y - dirY * wakeDist,
+      vx: -dirX * 15,
+      vy: -dirY * 15,
+      radius: j.isBaby ? 34 : 48,
+      life: 0.46,
+      maxLife: 0.46,
+    });
+    if (j.y > state.seabedY - 76) {
+      spawnSiltBurst(state, j.x, 1, -dirX * 5);
+    }
+  }
+
+  // Anisotropic fluid drag: smooth glide along bell axis, strong form resistance sideways
+  const axX = Math.cos(j.angle);
+  const axY = Math.sin(j.angle);
+  const latX = -axY;
+  const latY = axX;
+  const vAxial = j.vx * axX + j.vy * axY;
+  const vLat = j.vx * latX + j.vy * latY;
+  const dampedAxial = vAxial * Math.pow(0.66, dt);
+  const dampedLat = vLat * Math.pow(0.18, dt);
+  j.vx = axX * dampedAxial + latX * dampedLat;
+  j.vy = axY * dampedAxial + latY * dampedLat;
+
+  const microBuoyancy =
+    Math.sin(state.time * 0.42 + j.wanderSeed) * 0.35 +
+    Math.cos(state.time * 0.27 + j.wanderSeed * 1.4) * 0.25;
+  const tuckSink = j.tuckFactor * 1.9;
+  j.vy += (1.35 - activity * 0.24 + microBuoyancy + tuckSink) * dt;
 
   const curr = sampleCurrentAt(state, j.x, j.y);
-  j.vx += curr.fx * dt * 0.45;
-  j.vy += curr.fy * dt * 0.45;
+  j.vx += curr.fx * dt * 0.26;
+  j.vy += curr.fy * dt * 0.26;
 
   let nearestFood: FoodParticle | null = null;
-  let nearestDist = j.fullness < 55 ? 230 : 155;
+  let nearestDist = j.fullness < 55 ? 210 : 140;
   for (const f of state.foods) {
     if (f.settled) continue;
     const d = Math.hypot(f.x - j.x, f.y - j.y);
@@ -1344,16 +1550,29 @@ function stepSingleJellyfish(
     }
   }
 
-  const preferredRatio = j.preferredDepthRatio * 0.78 + themePreferredDepth * 0.22;
-  // Natural symmetric cross-tank wandering so jellyfish visibly roam across the aquarium
-  const horizDriftWave =
-    Math.sin(state.time * 0.06 + j.wanderSeed * 1.9) * 0.92 +
-    Math.cos(state.time * 0.028 + j.wanderSeed * 1.37) * 0.48;
+  // Irregular organic wandering decisions so paths never look repetitive or periodic
+  j.headingTimer -= dt;
+  if (j.headingTimer <= 0) {
+    j.headingTimer = 3.6 + Math.random() * 7.8;
+    j.headingBias = Math.max(
+      -1.25,
+      Math.min(1.25, j.headingBias * 0.35 + (Math.random() - 0.5) * 1.9)
+    );
+    j.preferredDepthDrift = Math.max(
+      -0.16,
+      Math.min(0.16, j.preferredDepthDrift * 0.4 + (Math.random() - 0.5) * 0.18)
+    );
+  }
 
-  let desiredAngle =
-    -Math.PI / 2 +
-    horizDriftWave +
-    Math.sin(state.time * 0.14 + j.wanderSeed * 2.1) * 0.26;
+  const preferredRatio = Math.max(
+    0.14,
+    Math.min(0.82, j.preferredDepthRatio * 0.78 + themePreferredDepth * 0.22 + j.preferredDepthDrift)
+  );
+  const subtleDrift =
+    Math.sin(state.time * 0.037 + j.wanderSeed * 1.9) * 0.24 +
+    Math.cos(state.time * 0.061 + j.wanderSeed * 1.37) * 0.16;
+
+  let desiredAngle = -Math.PI / 2 + j.headingBias + subtleDrift;
 
   const facingRight = Math.cos(j.angle) >= 0;
 
@@ -1377,7 +1596,7 @@ function stepSingleJellyfish(
     }
   }
 
-  // Only cushion very gently when two jellyfish on a similar depth plane actually overlap bell-to-bell
+  // Gentle bell-to-bell cushioning on overlapping depth plane
   for (const other of state.jellyfish) {
     if (other.id === j.id) continue;
     if (Math.abs(j.zDepth - other.zDepth) > 0.22) continue;
@@ -1386,7 +1605,7 @@ function stepSingleJellyfish(
     const dist = Math.hypot(dx, dy);
     const bodyGap = j.isBaby && other.isBaby ? 28 : 42;
     if (dist > 0.1 && dist < bodyGap) {
-      const cushion = ((bodyGap - dist) / bodyGap) * 4.8 * dt;
+      const cushion = ((bodyGap - dist) / bodyGap) * 3.8 * dt;
       j.vx += (dx / dist) * cushion;
       j.vy += (dy / dist) * cushion * 0.65;
     }
@@ -1398,8 +1617,10 @@ function stepSingleJellyfish(
 
   if (j.x < marginX) {
     desiredAngle = lerpAngle(desiredAngle, -0.35, 0.72);
+    j.headingBias = Math.abs(j.headingBias);
   } else if (j.x > state.worldWidth - marginX) {
     desiredAngle = lerpAngle(desiredAngle, -Math.PI + 0.35, 0.72);
+    j.headingBias = -Math.abs(j.headingBias);
   }
   if (j.y < marginTop) {
     desiredAngle = lerpAngle(
@@ -1416,11 +1637,11 @@ function stepSingleJellyfish(
   }
 
   j.targetAngle = desiredAngle;
-  const turnRate = nearestFood ? 0.92 : 0.54;
+  const turnRate = nearestFood ? 0.68 : 0.34;
   j.angle = lerpAngle(j.angle, j.targetAngle, Math.min(1, turnRate * dt));
 
   const speed = Math.hypot(j.vx, j.vy);
-  const maxSpeed = 34;
+  const maxSpeed = 19;
   if (speed > maxSpeed) {
     j.vx = (j.vx / speed) * maxSpeed;
     j.vy = (j.vy / speed) * maxSpeed;
@@ -1502,11 +1723,15 @@ function stepSingleJellyfish(
 
 function stepAmbientFish(state: TankSimulationState, activity: number, dt: number): void {
   for (const f of state.ambientFish) {
-    const cruiseSpeed = (14 + activity * 5) * (0.75 + f.zDepth * 0.25);
-    f.swimPhase += dt * (4.2 + Math.hypot(f.vx, f.vy) * 0.14);
+    const glideVariation = 0.75 + 0.25 * Math.sin(state.time * 0.45 + f.wanderSeed * 1.7);
+    const cruiseSpeed = (8.2 + activity * 3.2) * (0.78 + f.zDepth * 0.22) * glideVariation;
+    f.swimPhase += dt * (2.9 + Math.hypot(f.vx, f.vy) * 0.14);
 
-    const targetY = state.seabedY * f.preferredDepthRatio + Math.sin(state.time * 0.3 + f.wanderSeed) * 28;
-    const vertBias = Math.max(-0.35, Math.min(0.35, (targetY - f.y) * 0.008));
+    const targetY =
+      state.seabedY * f.preferredDepthRatio +
+      Math.sin(state.time * 0.17 + f.wanderSeed) * 24 +
+      Math.cos(state.time * 0.11 + f.wanderSeed * 2.1) * 14;
+    const vertBias = Math.max(-0.28, Math.min(0.28, (targetY - f.y) * 0.006));
 
     const currDir = Math.cos(f.angle) >= 0 ? 1 : -1;
     let desiredAngle = currDir === 1 ? vertBias : Math.PI - vertBias;
@@ -1514,13 +1739,13 @@ function stepAmbientFish(state: TankSimulationState, activity: number, dt: numbe
     if (f.x < 75) desiredAngle = vertBias;
     else if (f.x > state.worldWidth - 75) desiredAngle = Math.PI - vertBias;
 
-    f.angle = lerpAngle(f.angle, desiredAngle, Math.min(1, 1.3 * dt));
+    f.angle = lerpAngle(f.angle, desiredAngle, Math.min(1, 0.9 * dt));
 
     const curr = sampleCurrentAt(state, f.x, f.y);
     const targetVx = Math.cos(f.angle) * cruiseSpeed;
     const targetVy = Math.sin(f.angle) * cruiseSpeed;
-    f.vx += (targetVx - f.vx) * 2.0 * dt + curr.fx * dt * 1.1;
-    f.vy += (targetVy - f.vy) * 2.0 * dt + curr.fy * dt * 1.1;
+    f.vx += (targetVx - f.vx) * 1.5 * dt + curr.fx * dt * 0.55;
+    f.vy += (targetVy - f.vy) * 1.5 * dt + curr.fy * dt * 0.55;
 
     f.x += f.vx * dt;
     f.y += f.vy * dt;
@@ -1733,9 +1958,12 @@ function stepBubbles(state: TankSimulationState, dt: number, callbacks: Simulati
 function stepMarineSnow(state: TankSimulationState, dt: number): void {
   for (const m of state.marineSnow) {
     m.phase += dt * 0.75;
-    const nat = sampleNaturalCurrentAt(state, m.x, m.y);
-    m.x += (m.vx + Math.sin(m.phase) * 2.0 * m.depth + nat.fx * 0.38 * m.depth) * dt;
-    m.y += (m.vy + nat.fy * 0.25 * m.depth) * dt;
+    const curr = sampleCurrentAt(state, m.x, m.y);
+    // Denser abyssal thermocline near seabed slows passive settling slightly
+    const depthRatio = Math.max(0, Math.min(1, m.y / Math.max(1, state.seabedY)));
+    const strataFactor = depthRatio > 0.7 ? 0.78 : 1.0;
+    m.x += (m.vx + Math.sin(m.phase) * 2.0 * m.depth + curr.fx * 0.48 * m.depth) * dt;
+    m.y += (m.vy * strataFactor + curr.fy * 0.36 * m.depth) * dt;
 
     if (m.y > state.seabedY) {
       m.y = -4;
@@ -1743,6 +1971,22 @@ function stepMarineSnow(state: TankSimulationState, dt: number): void {
     }
     if (m.x < 0) m.x = state.worldWidth;
     if (m.x > state.worldWidth) m.x = 0;
+  }
+}
+
+function stepSeabedSilt(state: TankSimulationState, dt: number): void {
+  for (let i = state.seabedSilt.length - 1; i >= 0; i--) {
+    const s = state.seabedSilt[i];
+    s.life -= dt;
+    if (s.life <= 0) {
+      state.seabedSilt.splice(i, 1);
+      continue;
+    }
+    s.vx *= Math.pow(0.24, dt);
+    s.vy += 12 * dt; // slowly settles back onto sand
+    s.x += s.vx * dt;
+    s.y = Math.min(state.seabedY - 1, s.y + s.vy * dt);
+    s.alpha = Math.min(0.45, (s.life / s.maxLife) * 0.45);
   }
 }
 
@@ -1796,6 +2040,12 @@ function stepBiolumPlankton(state: TankSimulationState, dt: number): void {
         agitate += (1 - dist / 46) * 0.85;
       }
     }
+    if (state.rareVisitor && (state.rareVisitor.kind === 'tuna' || state.rareVisitor.kind === 'shark')) {
+      const distV = Math.hypot(p.x - state.rareVisitor.x, p.y - state.rareVisitor.y);
+      if (distV < 54) {
+        agitate += (1 - distV / 54) * 1.15;
+      }
+    }
     p.excitement = Math.max(0, Math.min(1, p.excitement * Math.pow(0.45, dt) + agitate * dt * 2.2));
     p.x += (p.vx + Math.sin(p.phase) * 1.8 + curr.fx * 0.38) * dt;
     p.y += (p.vy + Math.cos(p.phase * 0.7) * 1.1 + curr.fy * 0.32) * dt;
@@ -1822,55 +2072,570 @@ function stepCurrentWisps(state: TankSimulationState, dt: number): void {
 }
 
 function stepAmbientShrimp(state: TankSimulationState, dt: number): void {
+  const groundBase = state.seabedY - 4;
   for (const s of state.ambientShrimp) {
-    s.walkPhase += dt * (s.dartTimer > 0 ? 14 : 6.2);
-    s.dartCooldown -= dt;
+    s.dartCooldown = Math.max(0, s.dartCooldown - dt);
+    s.stateTimer -= dt;
+    s.antennaPhase += dt * (s.state === 'forage' ? 4.8 : s.state === 'dart' ? 9.0 : 2.6);
 
     const curr = sampleCurrentAt(state, s.x, s.y);
-    if (s.dartTimer > 0) {
-      s.dartTimer -= dt;
+    const strongCurrent = Math.hypot(curr.fx, curr.fy) > 16;
+    const startledByPredator =
+      state.rareVisitor !== null &&
+      Math.hypot(state.rareVisitor.x - s.x, state.rareVisitor.y - s.y) < 55;
+
+    // Realistic caridoid backward tail-flip escape ONLY when genuinely startled
+    if (s.state !== 'dart' && s.dartCooldown <= 0 && (strongCurrent || startledByPredator)) {
+      s.state = 'dart';
+      s.dartTimer = 0.62;
+      s.stateTimer = 0.62;
+      s.dartCooldown = 9 + Math.random() * 11;
+      s.vx = -s.facing * (38 + Math.random() * 14);
+      s.vy = -(22 + Math.random() * 8);
+      spawnSiltBurst(state, s.x, 3, s.facing * 8);
+    }
+
+    if (s.state === 'dart') {
+      s.dartTimer = Math.max(0, s.dartTimer - dt);
+      s.walkPhase += dt * 15;
       s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.vy += 18 * dt;
-      if (s.y >= state.seabedY - 5) {
-        s.y = state.seabedY - 5;
+      s.vy += 44 * dt;
+      s.hoverHeight = Math.max(0, s.hoverHeight - s.vy * dt);
+      s.vx *= Math.pow(0.22, dt);
+      const targetPitch = -s.facing * 0.28;
+      s.pitchAngle += (targetPitch - s.pitchAngle) * Math.min(1, 8 * dt);
+
+      if (s.hoverHeight <= 0.1 && s.vy > 0) {
+        s.hoverHeight = 0;
         s.vy = 0;
+        s.vx = 0;
+        spawnSiltBurst(state, s.x, 2);
+        // Freeze momentarily on sand after tail-flip just like real benthic shrimp
+        s.state = 'forage';
+        s.stateTimer = 1.8 + Math.random() * 2.5;
       }
-      s.vx *= Math.pow(0.18, dt);
-    } else {
-      const distToTarget = s.targetX - s.x;
-      if (Math.abs(distToTarget) < 12) {
-        s.targetX = 28 + Math.random() * Math.max(40, state.worldWidth - 56);
-      }
-      s.facing = s.targetX >= s.x ? 1 : -1;
-      const walkSpeed = 7.5 + Math.sin(state.time * 0.9 + s.wanderSeed) * 1.8;
-      s.vx = s.facing * walkSpeed + curr.fx * 0.12;
+    } else if (s.state === 'swim') {
+      // Gentle pleopod swimming just above the seabed in a smooth arc
+      s.walkPhase += dt * 9.5;
+      const progress = 1 - Math.max(0, s.stateTimer) / 1.8;
+      const arcHeight = Math.sin(Math.min(1, Math.max(0, progress)) * Math.PI) * 14;
+      s.hoverHeight += (arcHeight - s.hoverHeight) * Math.min(1, 5 * dt);
+      const swimSpeed = 12 + Math.sin(state.time * 2.1 + s.wanderSeed) * 2.2;
+      s.vx += (s.facing * swimSpeed - s.vx) * Math.min(1, 3.5 * dt);
       s.x += s.vx * dt;
-      s.y = state.seabedY - 5 - Math.abs(Math.sin(s.walkPhase * 0.5)) * 2.5;
+      s.pitchAngle += (-s.facing * 0.14 - s.pitchAngle) * Math.min(1, 4 * dt);
 
-      if (s.dartCooldown <= 0 && (Math.hypot(curr.fx, curr.fy) > 15 || Math.random() < 0.08)) {
-        // Classic shrimp backward tail-flick hop
-        s.dartTimer = 0.65;
-        s.dartCooldown = 7 + Math.random() * 10;
-        s.vx = -s.facing * (34 + Math.random() * 14);
-        s.vy = -(16 + Math.random() * 8);
+      if (s.stateTimer <= 0) {
+        s.hoverHeight = 0;
+        s.vx = 0;
+        s.state = 'forage';
+        s.stateTimer = 1.6 + Math.random() * 3.0;
+      }
+    } else if (s.state === 'walk') {
+      // Short, deliberate scurrying steps across the sand
+      s.hoverHeight = Math.max(0, s.hoverHeight - dt * 18);
+      const distToTarget = s.targetX - s.x;
+      if (Math.abs(distToTarget) < 6 || s.stateTimer <= 0) {
+        s.vx = 0;
+        s.state = 'forage';
+        s.stateTimer = 1.5 + Math.random() * 3.4;
+      } else {
+        s.facing = distToTarget >= 0 ? 1 : -1;
+        const speed = 9.5 + Math.sin(s.wanderSeed + state.time * 1.4) * 2.0;
+        s.vx += (s.facing * speed - s.vx) * Math.min(1, 6 * dt);
+        s.x += s.vx * dt;
+        s.walkPhase += dt * 11;
+        s.pitchAngle += (s.facing * 0.04 - s.pitchAngle) * Math.min(1, 5 * dt);
+      }
+    } else {
+      // 'forage': still or tiny micro-creeping while probing sand & scavenging detritus
+      s.hoverHeight = Math.max(0, s.hoverHeight - dt * 16);
+      s.vx *= Math.pow(0.05, dt);
+      s.x += s.vx * dt;
+      const probePitch = s.facing * (0.14 + Math.sin(s.antennaPhase * 0.7) * 0.05);
+      s.pitchAngle += (probePitch - s.pitchAngle) * Math.min(1, 4 * dt);
+
+      // Scavenge settled food particles on the seabed
+      let nearestFoodIdx = -1;
+      let nearestFoodDist = 88;
+      for (let fi = 0; fi < state.foods.length; fi++) {
+        const f = state.foods[fi];
+        if (f.y < state.seabedY - 22) continue;
+        const d = Math.abs(f.x - s.x);
+        if (d < nearestFoodDist) {
+          nearestFoodDist = d;
+          nearestFoodIdx = fi;
+        }
+      }
+
+      if (nearestFoodIdx !== -1) {
+        const food = state.foods[nearestFoodIdx];
+        if (nearestFoodDist < 10) {
+          state.foods.splice(nearestFoodIdx, 1);
+          spawnEatBurst(state, food.x, food.y, '#ffd5c2', 'rgba(235, 149, 136, 0.55)', 2);
+          s.stateTimer = 1.4 + Math.random() * 2.0;
+        } else {
+          s.targetX = food.x;
+          s.facing = food.x >= s.x ? 1 : -1;
+          s.state = 'walk';
+          s.stateTimer = 2.4;
+        }
+      } else if (s.stateTimer <= 0) {
+        const roll = Math.random();
+        if (roll < 0.62) {
+          const stepDist = 28 + Math.random() * 68;
+          const dir = Math.random() < 0.75 ? s.facing : (s.facing === 1 ? -1 : 1);
+          s.targetX = Math.max(26, Math.min(state.worldWidth - 26, s.x + dir * stepDist));
+          s.facing = s.targetX >= s.x ? 1 : -1;
+          s.state = 'walk';
+          s.stateTimer = 1.1 + Math.random() * 1.4;
+        } else if (roll < 0.8) {
+          s.state = 'swim';
+          s.stateTimer = 1.8;
+        } else {
+          // Turn calmly in place and continue probing sand
+          s.facing = s.facing === 1 ? -1 : 1;
+          s.stateTimer = 1.5 + Math.random() * 2.5;
+        }
       }
     }
 
-    if (s.x < 20) {
-      s.x = 20;
-      s.targetX = state.worldWidth * (0.3 + Math.random() * 0.5);
-    } else if (s.x > state.worldWidth - 20) {
-      s.x = state.worldWidth - 20;
-      s.targetX = state.worldWidth * (0.2 + Math.random() * 0.5);
+    if (s.x < 22) {
+      s.x = 22;
+      s.facing = 1;
+      s.targetX = 48 + Math.random() * 60;
+    } else if (s.x > state.worldWidth - 22) {
+      s.x = state.worldWidth - 22;
+      s.facing = -1;
+      s.targetX = state.worldWidth - 48 - Math.random() * 60;
     }
+
+    s.y = groundBase - s.hoverHeight;
+  }
+}
+
+function stepSardines(state: TankSimulationState, activity: number, dt: number): void {
+  const sardines = state.sardines;
+  if (sardines.length === 0) return;
+
+  // Compute loose school anchor patrol so the school sweeps organically across the tank
+  const anchorX =
+    state.worldWidth * (0.5 + 0.33 * Math.sin(state.time * 0.048)) +
+    Math.cos(state.time * 0.023) * 42;
+  const anchorY =
+    state.seabedY * (0.34 + 0.11 * Math.sin(state.time * 0.065));
+
+  const fe = state.fishingEvent;
+
+  for (const s of sardines) {
+    if (s.isHooked) {
+      continue;
+    }
+
+    let sepX = 0;
+    let sepY = 0;
+    let aliX = 0;
+    let aliY = 0;
+    let cohX = 0;
+    let cohY = 0;
+    let aliCount = 0;
+    let cohCount = 0;
+
+    for (const other of sardines) {
+      if (other.id === s.id || other.isHooked) continue;
+      const dx = other.x - s.x;
+      const dy = other.y - s.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 0.1 && d < 18) {
+        const push = (18 - d) / 18;
+        sepX -= (dx / d) * push;
+        sepY -= (dy / d) * push;
+      }
+      if (d < 74) {
+        aliX += other.vx;
+        aliY += other.vy;
+        aliCount++;
+      }
+      if (d < 115) {
+        cohX += other.x;
+        cohY += other.y;
+        cohCount++;
+      }
+    }
+
+    let steerX = sepX * 52;
+    let steerY = sepY * 52;
+
+    if (aliCount > 0) {
+      steerX += (aliX / aliCount - s.vx) * 1.15;
+      steerY += (aliY / aliCount - s.vy) * 1.15;
+    }
+    if (cohCount > 0) {
+      steerX += ((cohX / cohCount) - s.x) * 0.36;
+      steerY += ((cohY / cohCount) - s.y) * 0.36;
+    }
+
+    // Gentle attraction to sweeping school patrol point
+    steerX += (anchorX - s.x) * 0.11;
+    steerY += (anchorY - s.y) * 0.15;
+
+    // Curious inspection & bite when fishing hook is waiting nearby
+    let chasingBait = false;
+    if (fe && fe.phase === 'waiting' && fe.targetSardineId === s.id) {
+      chasingBait = true;
+      steerX += (fe.hookX - s.x) * 2.4;
+      steerY += (fe.hookY - s.y) * 2.4;
+    } else if (fe && (fe.phase === 'hooked' || fe.phase === 'reeling')) {
+      const dfx = s.x - fe.hookX;
+      const dfy = s.y - fe.hookY;
+      const df = Math.hypot(dfx, dfy);
+      if (df > 0.1 && df < 85) {
+        const flee = ((85 - df) / 85) * 95;
+        steerX += (dfx / df) * flee;
+        steerY += (dfy / df) * flee;
+      }
+    }
+
+    // Flee dramatically from Tuna / Shark / large visitors (flash-expansion wave!)
+    let startled = false;
+    if (state.rareVisitor) {
+      const rx = s.x - state.rareVisitor.x;
+      const ry = s.y - state.rareVisitor.y;
+      const rDist = Math.hypot(rx, ry);
+      const fearRadius =
+        state.rareVisitor.kind === 'tuna' || state.rareVisitor.kind === 'shark' ? 145 : 92;
+      if (rDist > 0.1 && rDist < fearRadius) {
+        const urge = Math.pow(1 - rDist / fearRadius, 1.1) * 155;
+        steerX += (rx / rDist) * urge;
+        steerY += (ry / rDist) * urge;
+        startled = true;
+      }
+    }
+
+    // Cushion around jellyfish bells
+    for (const j of state.jellyfish) {
+      const jdx = s.x - j.x;
+      const jdy = s.y - j.y;
+      const jd = Math.hypot(jdx, jdy);
+      if (jd > 0.1 && jd < 42) {
+        steerX += (jdx / jd) * 44;
+        steerY += (jdy / jd) * 44;
+      }
+    }
+
+    // Soft boundary reflection
+    const padX = 56;
+    if (s.x < padX) steerX += (padX - s.x) * 2.1;
+    else if (s.x > state.worldWidth - padX) steerX -= (s.x - (state.worldWidth - padX)) * 2.1;
+    if (s.y < 34) steerY += (34 - s.y) * 2.2;
+    else if (s.y > state.seabedY - 58) steerY -= (s.y - (state.seabedY - 58)) * 2.2;
+
+    const curr = sampleCurrentAt(state, s.x, s.y);
+    if (Math.hypot(curr.fx, curr.fy) > 16) {
+      startled = true;
+    }
+
+    const prevAngle = s.angle;
+    s.vx += (steerX + curr.fx * 0.72) * dt;
+    s.vy += (steerY + curr.fy * 0.72) * dt;
+
+    const minSpeed = 11 + activity * 2.5;
+    const maxSpeed = startled ? 52 : chasingBait ? 28 : 24 + activity * 3;
+    const speed = Math.hypot(s.vx, s.vy) || 0.001;
+    if (speed > maxSpeed) {
+      s.vx = (s.vx / speed) * maxSpeed;
+      s.vy = (s.vy / speed) * maxSpeed;
+    } else if (speed < minSpeed) {
+      s.vx = (s.vx / speed) * minSpeed;
+      s.vy = (s.vy / speed) * minSpeed;
+    }
+
+    s.x = Math.max(18, Math.min(state.worldWidth - 18, s.x + s.vx * dt));
+    s.y = Math.max(24, Math.min(state.seabedY - 46, s.y + s.vy * dt));
+
+    const targetAngle = Math.atan2(s.vy, s.vx);
+    s.angle = lerpAngle(s.angle, targetAngle, Math.min(1, 7.5 * dt));
+    const turnDelta = normalizeAngle(s.angle - prevAngle);
+    s.bankAngle += (Math.max(-0.5, Math.min(0.5, turnDelta * 12)) - s.bankAngle) * Math.min(1, 6 * dt);
+
+    s.swimPhase += dt * (4.5 + speed * 0.24);
+    s.shimmerPhase += dt * (startled ? 11.5 : 2.1 + Math.abs(turnDelta) * 18);
+  }
+}
+
+function stepFishingEvent(
+  state: TankSimulationState,
+  dt: number,
+  callbacks: SimulationCallbacks
+): void {
+  if (!state.fishingEvent) {
+    state.fishingTimer -= dt;
+    if (state.fishingTimer <= 0 && state.sardines.length > 0) {
+      const avgX =
+        state.sardines.reduce((sum, s) => sum + s.x, 0) / state.sardines.length;
+      const dropX = Math.max(
+        64,
+        Math.min(
+          state.worldWidth - 64,
+          avgX * 0.55 + state.worldWidth * (0.2 + Math.random() * 0.6) * 0.45
+        )
+      );
+      state.fishingEvent = {
+        id: state.nextId++,
+        x: dropX,
+        hookX: dropX,
+        hookY: -10,
+        targetDepthY: state.seabedY * (0.28 + Math.random() * 0.28),
+        phase: 'lowering',
+        timer: 22,
+        lineSwayPhase: Math.random() * Math.PI * 2,
+        swayOffset: 0,
+        lureGlint: 0,
+        targetSardineId: null,
+        strugglePhase: 0,
+        hookedFishAngle: -Math.PI * 0.5,
+        nibbleCount: 0,
+      };
+    }
+    return;
+  }
+
+  const fe = state.fishingEvent;
+  fe.lineSwayPhase += dt * 1.4;
+  fe.lureGlint += dt * 3.1;
+  const curr = sampleCurrentAt(state, fe.hookX, Math.max(20, fe.hookY));
+
+  if (fe.phase === 'lowering') {
+    fe.hookY += 36 * dt;
+    fe.swayOffset += (curr.fx * 0.45 + Math.sin(fe.lineSwayPhase) * 4 - fe.swayOffset) * Math.min(1, 2.5 * dt);
+    fe.hookX = fe.x + fe.swayOffset;
+    if (fe.hookY >= fe.targetDepthY) {
+      fe.hookY = fe.targetDepthY;
+      fe.phase = 'waiting';
+      fe.timer = 22;
+    }
+    return;
+  }
+
+  if (fe.phase === 'waiting') {
+    fe.timer -= dt;
+    fe.swayOffset += (curr.fx * 0.55 + Math.sin(fe.lineSwayPhase) * 5 - fe.swayOffset) * Math.min(1, 2.5 * dt);
+    fe.hookX = fe.x + fe.swayOffset;
+    fe.hookY = fe.targetDepthY + Math.sin(fe.lineSwayPhase * 0.85) * 3.2;
+
+    // Pick nearest curious sardine if none targeted yet
+    let target =
+      fe.targetSardineId !== null
+        ? state.sardines.find((s) => s.id === fe.targetSardineId && !s.isHooked) ?? null
+        : null;
+    if (!target) {
+      let bestDist = 250;
+      for (const s of state.sardines) {
+        if (s.isHooked) continue;
+        const d = Math.hypot(s.x - fe.hookX, s.y - fe.hookY);
+        if (d < bestDist) {
+          bestDist = d;
+          target = s;
+        }
+      }
+      fe.targetSardineId = target ? target.id : null;
+    }
+
+    if (target) {
+      const dist = Math.hypot(target.x - fe.hookX, target.y - fe.hookY);
+      if (dist < 16) {
+        if (fe.nibbleCount === 0) {
+          fe.nibbleCount = 1;
+          fe.swayOffset += (Math.random() > 0.5 ? 1 : -1) * 5;
+          target.vx = -target.vx * 0.4;
+          if (state.bubbles.length < 36) {
+            state.bubbles.push({
+              id: state.nextId++,
+              x: fe.hookX,
+              y: fe.hookY - 4,
+              vx: 0,
+              vy: -22,
+              glyph: '∘',
+              wobblePhase: Math.random() * 6,
+              wobbleAmp: 3,
+              alpha: 0.45,
+              scale: 0.72,
+            });
+          }
+        } else {
+          // Fish takes the hook!
+          target.isHooked = true;
+          fe.phase = 'hooked';
+          fe.timer = 0.85;
+          fe.hookY -= 10;
+          fe.strugglePhase = 0;
+          state.reactions.push({
+            id: state.nextId++,
+            x: fe.hookX,
+            y: fe.hookY,
+            vx: 0,
+            vy: -6,
+            glyph: '~',
+            color: '#9eeeff',
+            glowColor: 'rgba(130, 236, 255, 0.78)',
+            alpha: 0.9,
+            life: 0.85,
+            maxLife: 0.85,
+            kind: 'ripple',
+            scale: 0.92,
+            wobblePhase: 0,
+          });
+          callbacks.onBubblePop?.();
+        }
+      }
+    }
+
+    if (fe.timer <= 0) {
+      fe.targetSardineId = null;
+      fe.phase = 'reeling';
+    }
+    return;
+  }
+
+  const hookedFish =
+    fe.targetSardineId !== null
+      ? state.sardines.find((s) => s.id === fe.targetSardineId && s.isHooked) ?? null
+      : null;
+
+  if (fe.phase === 'hooked') {
+    fe.timer -= dt;
+    fe.strugglePhase += dt * 24;
+    fe.swayOffset *= Math.pow(0.25, dt);
+    const thrashX = Math.sin(fe.strugglePhase) * 4.2;
+    fe.hookX = fe.x + thrashX;
+    if (hookedFish) {
+      hookedFish.x = fe.hookX;
+      hookedFish.y = fe.hookY + 6;
+      hookedFish.angle = -Math.PI * 0.5 + Math.sin(fe.strugglePhase * 1.15) * 0.36;
+      hookedFish.swimPhase += dt * 22;
+      hookedFish.shimmerPhase += dt * 12;
+    }
+    if (fe.timer <= 0) {
+      fe.phase = 'reeling';
+    }
+    return;
+  }
+
+  // 'reeling'
+  fe.strugglePhase += dt * 24;
+  const reelSpeed = hookedFish ? 30 : 48;
+  fe.hookY -= reelSpeed * dt;
+  const thrashX = hookedFish ? Math.sin(fe.strugglePhase) * 3.4 : Math.sin(fe.lineSwayPhase) * 2.0;
+  fe.hookX = fe.x + thrashX + curr.fx * 0.14;
+
+  // Strong user water swipe right over the hooked fish can knock it free!
+  if (hookedFish && Math.hypot(curr.fx, curr.fy) > 58 && Math.random() < 0.04) {
+    hookedFish.isHooked = false;
+    hookedFish.vx = (Math.random() - 0.5) * 24;
+    hookedFish.vy = 26;
+    hookedFish.angle = Math.PI * 0.45;
+    fe.targetSardineId = null;
+  } else if (hookedFish) {
+    hookedFish.x = fe.hookX;
+    hookedFish.y = fe.hookY + 6;
+    hookedFish.angle = -Math.PI * 0.5 + Math.sin(fe.strugglePhase * 1.15) * 0.32;
+    hookedFish.swimPhase += dt * 22;
+    hookedFish.shimmerPhase += dt * 11;
+    if (Math.random() < 0.09 && state.bubbles.length < 36) {
+      state.bubbles.push({
+        id: state.nextId++,
+        x: fe.hookX + (Math.random() - 0.5) * 6,
+        y: fe.hookY + 4,
+        vx: 0,
+        vy: -24,
+        glyph: '∘',
+        wobblePhase: Math.random() * 6,
+        wobbleAmp: 2.5,
+        alpha: 0.42,
+        scale: 0.65,
+      });
+    }
+  }
+
+  if (fe.hookY < -28) {
+    if (hookedFish) {
+      const idx = state.sardines.findIndex((s) => s.id === hookedFish.id);
+      if (idx !== -1) {
+        state.sardines.splice(idx, 1);
+      }
+      // Quietly enter a replacement sardine from off-screen so school persists 24/7
+      const fromLeft = Math.random() < 0.5;
+      state.sardines.push({
+        id: state.nextId++,
+        x: fromLeft ? 20 : state.worldWidth - 20,
+        y: state.seabedY * (0.26 + Math.random() * 0.24),
+        vx: fromLeft ? 18 : -18,
+        vy: 0,
+        angle: fromLeft ? 0 : Math.PI,
+        swimPhase: Math.random() * 6,
+        shimmerPhase: 0,
+        bankAngle: 0,
+        preferredDepthRatio: 0.34,
+        scale: 0.92,
+        zDepth: 0.72,
+        wanderSeed: Math.random() * 6,
+        isHooked: false,
+      });
+    }
+    state.fishingEvent = null;
+    state.fishingTimer = 55 + Math.random() * 65;
+  }
+}
+
+function stepPhantomDrifters(state: TankSimulationState, dt: number): void {
+  for (const p of state.phantomDrifters) {
+    p.phase += dt * 2.6;
+    p.shimmerOffset += dt * 1.2;
+    p.turnTimer -= dt;
+
+    if (p.turnTimer <= 0) {
+      p.turnTimer = 5.5 + Math.random() * 8.5;
+      const facingRight = Math.cos(p.angle) >= 0;
+      const baseHeading = facingRight ? 0 : Math.PI;
+      p.targetAngle = baseHeading + (Math.random() - 0.5) * 0.7;
+    }
+
+    const targetY = state.seabedY * p.preferredDepthRatio;
+    const depthDiff = (targetY - p.y) / Math.max(1, state.seabedY);
+    if (Math.abs(depthDiff) > 0.12) {
+      const facingRight = Math.cos(p.angle) >= 0;
+      p.targetAngle = lerpAngle(
+        p.targetAngle,
+        depthDiff > 0 ? (facingRight ? 0.35 : Math.PI - 0.35) : facingRight ? -0.35 : -Math.PI + 0.35,
+        0.3
+      );
+    }
+
+    if (p.x < 48) p.targetAngle = (Math.random() - 0.5) * 0.5;
+    else if (p.x > state.worldWidth - 48) p.targetAngle = Math.PI + (Math.random() - 0.5) * 0.5;
+    if (p.y < 38) p.targetAngle = Math.cos(p.angle) >= 0 ? 0.45 : Math.PI - 0.45;
+    else if (p.y > state.seabedY - 68) p.targetAngle = Math.cos(p.angle) >= 0 ? -0.45 : -Math.PI + 0.45;
+
+    p.angle = lerpAngle(p.angle, p.targetAngle, Math.min(1, 0.42 * dt));
+
+    const baseSpeed = 6.0;
+    const pulseBoost = 0.78 + 0.36 * Math.max(0, Math.sin(p.phase));
+    const curr = sampleCurrentAt(state, p.x, p.y);
+
+    const targetVx = Math.cos(p.angle) * baseSpeed * pulseBoost;
+    const targetVy = Math.sin(p.angle) * baseSpeed * pulseBoost;
+    p.vx += (targetVx - p.vx) * Math.min(1, 1.2 * dt) + curr.fx * dt * 0.22;
+    p.vy += (targetVy - p.vy) * Math.min(1, 1.2 * dt) + curr.fy * dt * 0.22;
+
+    p.x = Math.max(24, Math.min(state.worldWidth - 24, p.x + p.vx * dt));
+    p.y = Math.max(28, Math.min(state.seabedY - 56, p.y + p.vy * dt));
   }
 }
 
 function spawnRareVisitor(state: TankSimulationState, kind: RareVisitorKind): RareVisitorEntity {
   const fromLeft = Math.random() < 0.5;
   const facing: 1 | -1 = fromLeft ? 1 : -1;
-  const startX = fromLeft ? -72 : state.worldWidth + 72;
+  const startX = fromLeft ? -78 : state.worldWidth + 78;
 
   let y = state.seabedY * 0.5;
   let speed = 13;
@@ -1882,6 +2647,13 @@ function spawnRareVisitor(state: TankSimulationState, kind: RareVisitorKind): Ra
   } else if (kind === 'sunfish') {
     y = state.seabedY * (0.26 + Math.random() * 0.34);
     speed = 10 + Math.random() * 3.5;
+  } else if (kind === 'tuna') {
+    const avgSardineY =
+      state.sardines.length > 0
+        ? state.sardines.reduce((sum, s) => sum + s.y, 0) / state.sardines.length
+        : state.seabedY * 0.34;
+    y = Math.max(44, Math.min(state.seabedY * 0.6, avgSardineY + (Math.random() - 0.5) * 40));
+    speed = 42 + Math.random() * 10;
   } else {
     y = state.seabedY * (0.28 + Math.random() * 0.36);
     speed = 36;
@@ -1922,21 +2694,22 @@ function stepRareVisitor(
     state.rareVisitorTimer -= dt;
     if (state.rareVisitorTimer <= 0) {
       let chosenKind: RareVisitorKind;
-      if (state.sharkCooldownTimer <= 0 && state.jellyfish.length >= 2 && Math.random() < 0.22) {
+      if (state.sharkCooldownTimer <= 0 && state.jellyfish.length >= 2 && Math.random() < 0.2) {
         chosenKind = 'shark';
         state.sharkCooldownTimer = 210 + Math.random() * 140;
       } else {
-        chosenKind = Math.random() < 0.54 ? 'anglerfish' : 'sunfish';
+        const r = Math.random();
+        chosenKind = r < 0.38 ? 'tuna' : r < 0.72 ? 'anglerfish' : 'sunfish';
       }
       state.rareVisitor = spawnRareVisitor(state, chosenKind);
-      state.rareVisitorTimer = 55 + Math.random() * 60;
+      state.rareVisitorTimer = 42 + Math.random() * 52;
     }
     return { diedDelta };
   }
 
   const v = state.rareVisitor;
   v.lurePhase += dt * 1.9;
-  v.swimPhase += dt * (v.kind === 'shark' ? 6.4 : v.kind === 'sunfish' ? 3.2 : 3.8);
+  v.swimPhase += dt * (v.kind === 'tuna' ? 9.5 : v.kind === 'shark' ? 6.4 : v.kind === 'sunfish' ? 3.2 : 3.8);
 
   if (v.kind === 'shark') {
     if (!v.hasEaten && v.targetJellyId !== null) {
@@ -1954,7 +2727,6 @@ function stepRareVisitor(
         v.vy = Math.sin(v.angle) * huntSpeed;
 
         if (dist < 24) {
-          // Shark swallows this 1 jellyfish (no seabed corpse left behind)
           v.hasEaten = true;
           v.targetJellyId = null;
           spawnEatBurst(state, victim.x, victim.y, '#9ad9eb', 'rgba(154, 217, 235, 0.78)', 7);
@@ -1973,6 +2745,20 @@ function stepRareVisitor(
       v.vx = Math.cos(v.angle) * 38;
       v.vy = Math.sin(v.angle) * 20;
     }
+  } else if (v.kind === 'tuna') {
+    // Sleek pelagic tuna cruises briskly and lightly curves toward sardine school
+    let targetY = v.y;
+    if (state.sardines.length > 0) {
+      const ahead = state.sardines.filter((s) => !s.isHooked && (v.facing === 1 ? s.x > v.x - 40 : s.x < v.x + 40));
+      if (ahead.length > 0) {
+        targetY = ahead.reduce((sum, s) => sum + s.y, 0) / ahead.length;
+      }
+    }
+    const dy = Math.max(-45, Math.min(45, targetY - v.y));
+    const desiredVy = dy * 0.45 + Math.sin(state.time * 0.9 + v.lurePhase) * 3.5;
+    v.vx = v.facing * v.speed;
+    v.vy += (desiredVy - v.vy) * Math.min(1, 1.8 * dt);
+    v.angle = Math.atan2(v.vy, v.vx);
   } else {
     const vertWave = Math.sin(state.time * 0.45 + v.lurePhase) * (v.kind === 'sunfish' ? 2.4 : 1.6);
     v.vx = v.facing * v.speed;
@@ -1983,7 +2769,7 @@ function stepRareVisitor(
   v.x += v.vx * dt;
   v.y = Math.max(36, Math.min(state.seabedY - 40, v.y + v.vy * dt));
 
-  if ((v.facing === 1 && v.x > state.worldWidth + 95) || (v.facing === -1 && v.x < -95)) {
+  if ((v.facing === 1 && v.x > state.worldWidth + 105) || (v.facing === -1 && v.x < -105)) {
     state.rareVisitor = null;
   }
 

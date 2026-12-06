@@ -14,9 +14,12 @@ import {
   AmbientFishEntity,
   AmbientShrimpEntity,
   CorpseEntity,
+  FishingLineState,
   JellyfishEntity,
   PersistedState,
+  PhantomDrifterEntity,
   RareVisitorEntity,
+  SardineEntity,
   SeabedVent,
   TankSimulationState,
   TentacleStrand,
@@ -60,7 +63,7 @@ export function renderAquarium(
     ctx.restore();
   }
 
-  // 3. Pelagic light shafts
+  // 3. Pelagic light shafts & drifting abyssal bioluminescent mist
   if (theme.lightRayAlpha > 0.01) {
     ctx.save();
     const rayCount = Math.max(3, Math.round(3 * sim.lastExpansionSynced));
@@ -83,6 +86,28 @@ export function renderAquarium(
     }
     ctx.restore();
   }
+
+  // Soft abyssal bioluminescent haze patches drifting calmly in the deep
+  ctx.save();
+  const veilCount = Math.max(2, Math.round(2 * sim.lastExpansionSynced));
+  for (let i = 0; i < veilCount; i++) {
+    const vx =
+      worldWidth * (0.22 + ((i * 0.39) % 0.56)) + Math.sin(time * 0.025 + i * 2.1) * 44;
+    const vy =
+      seabedY * (0.3 + ((i * 0.27) % 0.42)) + Math.cos(time * 0.019 + i * 1.6) * 24;
+    const vr = Math.min(worldWidth, worldHeight) * 0.28;
+    const veilGrad = ctx.createRadialGradient(vx, vy, 8, vx, vy, vr);
+    veilGrad.addColorStop(
+      0,
+      i % 2 === 0 ? 'rgba(66, 212, 232, 0.036)' : 'rgba(148, 132, 245, 0.034)'
+    );
+    veilGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = veilGrad;
+    ctx.beginPath();
+    ctx.arc(vx, vy, vr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 
   // 4. Parallax marine snow & deep pelagic current wisps
   ctx.save();
@@ -121,12 +146,39 @@ export function renderAquarium(
   }
   ctx.restore();
 
+  // Subtle pelagic surface meniscus shimmer
+  ctx.save();
+  ctx.strokeStyle = 'rgba(130, 218, 250, 0.09)';
+  ctx.lineWidth = 1 / sim.zoom;
+  ctx.beginPath();
+  for (let x = 0; x <= worldWidth; x += 28) {
+    const wy = 9 + Math.sin(time * 0.9 + x * 0.025) * 1.4;
+    if (x === 0) ctx.moveTo(x, wy);
+    else ctx.lineTo(x, wy);
+  }
+  ctx.stroke();
+  ctx.restore();
+
   // 5. Distant abyssal ridge & foreground seabed ASCII contour
   renderSeabed(ctx, worldWidth, seabedY, theme.seabedColor, theme.seabedGlow);
 
   // 5b. Seabed cold-seep fissures
   for (const vent of sim.seabedVents) {
     renderSeabedVent(ctx, vent, worldWidth, seabedY, time);
+  }
+
+  // 5c. Disturbed benthic seabed silt specks
+  if (sim.seabedSilt.length > 0) {
+    ctx.save();
+    ctx.font = `400 7.5px ${MONO_FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#89b4cf';
+    for (const silt of sim.seabedSilt) {
+      ctx.globalAlpha = silt.alpha;
+      ctx.fillText(silt.glyph, silt.x, silt.y);
+    }
+    ctx.restore();
   }
 
   // 6. Swaying AA seaweed
@@ -188,7 +240,15 @@ export function renderAquarium(
     ctx.restore();
   }
 
-  // 9. Non-breeding articulated S-wave deep-sea lanternfish & seabed shrimp
+  const hasFocus =
+    sim.focusedJellyfishId !== null &&
+    sim.jellyfish.some((j) => j.id === sim.focusedJellyfishId);
+
+  // 9. Non-breeding articulated deep-sea fauna & schooling fish
+  ctx.save();
+  if (hasFocus) {
+    ctx.globalAlpha = 0.55;
+  }
   for (const s of sim.ambientShrimp) {
     renderAmbientShrimp(ctx, s, sprites);
   }
@@ -197,9 +257,22 @@ export function renderAquarium(
     renderAmbientFish(ctx, f, sprites);
   }
 
+  for (const sd of sim.sardines) {
+    renderSardine(ctx, sd, sprites);
+  }
+
+  for (const p of sim.phantomDrifters) {
+    renderPhantomDrifter(ctx, p, sprites);
+  }
+
   if (sim.rareVisitor) {
     renderRareVisitor(ctx, sim.rareVisitor, sprites);
   }
+
+  if (sim.fishingEvent) {
+    renderFishingEvent(ctx, sim.fishingEvent, sim.zoom, sprites);
+  }
+  ctx.restore();
 
   // 10. Sinking plankton food motes
   ctx.save();
@@ -220,8 +293,30 @@ export function renderAquarium(
   // 11. Depth-sorted bred jellyfish (favorite, mobs, babies)
   const sortedJellies = [...sim.jellyfish].sort((a, b) => a.zDepth - b.zDepth);
   for (const j of sortedJellies) {
+    const isFocused = hasFocus && j.id === sim.focusedJellyfishId;
     const vitalityDim = 0.45 + 0.55 * (j.vitality / 100);
-    const depthAlpha = (0.65 + j.zDepth * 0.35) * vitalityDim;
+    let depthAlpha = (0.65 + j.zDepth * 0.35) * vitalityDim;
+    if (hasFocus) {
+      depthAlpha = isFocused ? 1.0 : depthAlpha * 0.3;
+    }
+    if (isFocused) {
+      ctx.save();
+      const ringRadius = j.isBaby ? 24 : 34 + j.stage * 3;
+      const halo = ctx.createRadialGradient(j.x, j.y + 4, ringRadius * 0.2, j.x, j.y + 4, ringRadius * 1.45);
+      halo.addColorStop(0, 'rgba(127, 246, 255, 0.08)');
+      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(j.x, j.y + 4, ringRadius * 1.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(127, 246, 255, 0.16)';
+      ctx.lineWidth = 0.85 / sim.zoom;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.arc(j.x, j.y + 4, ringRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     renderVolumetricJellyfish(ctx, j, sim.time, sprites, depthAlpha);
   }
 
@@ -460,32 +555,326 @@ function renderAmbientShrimp(
   sprites: SpriteCache
 ): void {
   const dir = s.facing;
-  const color = '#eb9588';
-  const hiColor = '#ffd5c2';
-  const glow = 'rgba(235, 149, 136, 0.45)';
-  const legWave = Math.sin(s.walkPhase);
+  const carapaceCol = '#f29487';
+  const ridgeCol = '#ffc5b3';
+  const tailCol = '#d46f68';
+  const hiColor = '#ffe4d8';
+  const glow = 'rgba(242, 148, 135, 0.42)';
 
-  const parts = [
-    { char: '~', dx: dir * 11.5, dy: -2.2 + Math.sin(s.walkPhase * 0.4) * 1.1, col: hiColor },
-    { char: '-', dx: dir * 8.2, dy: -1.4 + Math.cos(s.walkPhase * 0.4) * 0.6, col: color },
-    { char: '°', dx: dir * 5.2, dy: -0.9, col: hiColor },
-    { char: dir === 1 ? ')' : '(', dx: dir * 2.4, dy: -0.6, col: color },
-    { char: dir === 1 ? ')' : '(', dx: -dir * 0.8, dy: 0.1, col: color },
-    { char: dir === 1 ? '>' : '<', dx: -dir * 4.4, dy: 0.7 + (s.dartTimer > 0 ? legWave * 1.4 : 0), col: color },
-    { char: ',', dx: dir * 1.8 + legWave * 0.8, dy: 3.1, col: color },
-    { char: ',', dx: -dir * 1.4 - legWave * 0.8, dy: 3.1, col: color },
-  ];
+  const isForaging = s.state === 'forage';
+  const isWalking = s.state === 'walk';
+  const isSwimming = s.state === 'swim';
+  const isDarting = s.state === 'dart';
+
+  // Posture curl: tucked C-curl on dart, slight forward probe when foraging
+  const curl = isDarting ? 0.9 : isForaging ? 0.25 : isSwimming ? -0.15 : 0.08;
+  const antSweep = Math.sin(s.antennaPhase) * (isForaging ? 1.8 : 0.9);
+  const antProbe = Math.cos(s.antennaPhase * 1.15) * (isForaging ? 1.5 : 0.65);
 
   ctx.save();
-  ctx.globalAlpha = 0.78;
-  for (const p of parts) {
-    const sprite = sprites.getGlyph(p.char, p.col, glow, 6.2, 4.0);
+  ctx.translate(s.x, s.y);
+  ctx.rotate(s.pitchAngle);
+  ctx.globalAlpha = 0.92;
+
+  // Translucent sakura-shrimp internal carapace glow
+  const bodyAura = ctx.createRadialGradient(dir * 2.5, -1.2, 1, dir * 2.5, -1.2, 14);
+  bodyAura.addColorStop(0, 'rgba(248, 152, 136, 0.16)');
+  bodyAura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = bodyAura;
+  ctx.beginPath();
+  ctx.arc(dir * 2.5, -1.2, 14, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Long sweeping whip-like dorsal antenna + probing forward antennule
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(255, 212, 198, 0.48)';
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
+  ctx.moveTo(dir * 10.5, -2.1);
+  ctx.quadraticCurveTo(dir * 3.5, -10.8 + antSweep * 0.45, -dir * 11.5, -7.8 + antSweep);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 224, 212, 0.56)';
+  ctx.lineWidth = 0.72;
+  ctx.beginPath();
+  ctx.moveTo(dir * 10.8, -1.2);
+  ctx.quadraticCurveTo(dir * 15.2, -3.2 + antProbe * 0.5, dir * 18.8, -1.8 + antProbe);
+  ctx.stroke();
+  ctx.restore();
+
+  // Jointed pereiopods (walking legs) & tiny feeding chelae
+  ctx.save();
+  ctx.strokeStyle = 'rgba(229, 136, 126, 0.72)';
+  ctx.lineWidth = 0.85;
+  ctx.lineCap = 'round';
+  const legBases = [6.2, 3.6, 1.0, -1.6];
+  for (let i = 0; i < legBases.length; i++) {
+    const bx = dir * legBases[i];
+    const phase = s.walkPhase + i * 1.45;
+    let footOffsetX = 0;
+    let footOffsetY = 3.8;
+    if (isWalking) {
+      footOffsetX = Math.sin(phase) * 1.9;
+      footOffsetY = 3.9 - Math.max(0, Math.cos(phase)) * 1.25;
+    } else if (isSwimming) {
+      footOffsetX = -dir * 1.8 + Math.sin(phase * 1.4) * 0.9;
+      footOffsetY = 2.6 + Math.cos(phase * 1.4) * 0.5;
+    } else if (isDarting) {
+      footOffsetX = dir * 1.4;
+      footOffsetY = 1.9;
+    } else if (i === 0 && isForaging) {
+      // Front feeding claws reach forward & peck at seabed detritus
+      footOffsetX = dir * (2.6 + Math.max(0, Math.sin(s.antennaPhase * 1.4)) * 1.5);
+      footOffsetY = 3.5;
+    }
+    const kneeX = bx + dir * 0.9 + footOffsetX * 0.35;
+    const kneeY = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(bx, -0.3);
+    ctx.lineTo(kneeX, kneeY);
+    ctx.lineTo(bx + footOffsetX, footOffsetY);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Articulated carapace + curved segmented abdomen + flared tail fan
+  const tailFanSpread = isDarting ? 2.5 : isSwimming ? 1.5 : 1.25;
+  const spineGlyphs = [
+    // Sharp rostrum beak & slanted forehead ridge
+    { char: dir === 1 ? '>' : '<', dx: dir * 11.4, dy: -1.1, col: hiColor, size: 5.2, blur: 4 },
+    { char: dir === 1 ? '\\' : '/', dx: dir * 8.6, dy: -1.8, col: ridgeCol, size: 5.5, blur: 4 },
+    // Cephalothorax shield & dorsal ridge
+    { char: '-', dx: dir * 5.4, dy: -2.4, col: ridgeCol, size: 6.2, blur: 4 },
+    { char: dir === 1 ? ')' : '(', dx: dir * 3.4, dy: -1.1, col: carapaceCol, size: 6.6, blur: 4 },
+    // Articulated abdomen segments stepping into natural arch
+    { char: dir === 1 ? ')' : '(', dx: dir * 0.6, dy: -1.0 + curl * 0.3, col: ridgeCol, size: 6.3, blur: 4 },
+    { char: dir === 1 ? ')' : '(', dx: -dir * 2.3, dy: -0.4 + curl * 0.9, col: carapaceCol, size: 6.0, blur: 4 },
+    { char: dir === 1 ? ')' : '(', dx: -dir * 5.0, dy: 0.5 + curl * 1.7, col: carapaceCol, size: 5.6, blur: 3.5 },
+    { char: dir === 1 ? ')' : '(', dx: -dir * 7.6, dy: 1.5 + curl * 2.7, col: tailCol, size: 5.1, blur: 3.5 },
+    // Fanned uropod tail blades opening outward
+    {
+      char: dir === 1 ? '\\' : '/',
+      dx: -dir * 10.2,
+      dy: 1.4 + curl * 3.4 - tailFanSpread * 0.72,
+      col: ridgeCol,
+      size: 5.0,
+      blur: 3.5,
+    },
+    {
+      char: dir === 1 ? '/' : '\\',
+      dx: -dir * 10.2,
+      dy: 2.1 + curl * 3.5 + tailFanSpread * 0.72,
+      col: tailCol,
+      size: 5.0,
+      blur: 3.5,
+    },
+  ];
+
+  for (const part of spineGlyphs) {
+    const sprite = sprites.getGlyph(part.char, part.col, glow, part.size, part.blur);
     ctx.drawImage(
       sprite.canvas,
-      s.x + p.dx - sprite.logicalWidth * 0.5,
-      s.y + p.dy - sprite.logicalHeight * 0.5,
+      part.dx - sprite.logicalWidth * 0.5,
+      part.dy - sprite.logicalHeight * 0.5,
       sprite.logicalWidth,
       sprite.logicalHeight
+    );
+  }
+
+  // Prominent stalked dark eye with glossy specular glint
+  const eyeX = dir * 8.1;
+  const eyeY = -2.4;
+  ctx.fillStyle = '#140b12';
+  ctx.beginPath();
+  ctx.arc(eyeX, eyeY, 1.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff3ea';
+  ctx.beginPath();
+  ctx.arc(eyeX + dir * 0.35, eyeY - 0.35, 0.55, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function renderSardine(
+  ctx: CanvasRenderingContext2D,
+  s: SardineEntity,
+  sprites: SpriteCache
+): void {
+  const facingRight = Math.cos(s.angle) >= 0;
+  const fwdX = Math.cos(s.angle);
+  const fwdY = Math.sin(s.angle);
+  const perpX = -fwdY;
+  const perpY = fwdX;
+  const baseTilt = facingRight ? s.angle : s.angle - Math.PI;
+  const wrappedTilt = Math.atan2(Math.sin(baseTilt), Math.cos(baseTilt));
+
+  // Silver flank flashes brightly as fish banks or dashes
+  const bankFlash = Math.pow(Math.max(0, Math.sin(s.shimmerPhase) * 0.5 + 0.5), 2.4);
+  const scaleY = Math.max(0.58, 1 - Math.abs(s.bankAngle) * 0.45);
+  const bodyCol = bankFlash > 0.62 ? '#e6f7ff' : bankFlash > 0.32 ? '#a5d6f5' : '#6ca6d4';
+  const tailCol = '#7eb6e0';
+  const glow = bankFlash > 0.55 ? 'rgba(210, 245, 255, 0.65)' : 'rgba(108, 166, 212, 0.4)';
+
+  const segments = facingRight
+    ? [
+        { char: '>', s: 6.2, amp: 0.0, lag: 0.0, col: bodyCol },
+        { char: '°', s: 3.1, amp: 0.25, lag: 0.4, col: '#f2fbff' },
+        { char: '=', s: -0.6, amp: 0.7, lag: 1.0, col: bodyCol },
+        { char: '<', s: -5.0, amp: 1.55, lag: 1.9, col: tailCol },
+      ]
+    : [
+        { char: '<', s: 6.2, amp: 0.0, lag: 0.0, col: bodyCol },
+        { char: '°', s: 3.1, amp: 0.25, lag: 0.4, col: '#f2fbff' },
+        { char: '=', s: -0.6, amp: 0.7, lag: 1.0, col: bodyCol },
+        { char: '>', s: -5.0, amp: 1.55, lag: 1.9, col: tailCol },
+      ];
+
+  const depthAlpha = (0.58 + s.zDepth * 0.32) * (0.82 + bankFlash * 0.18);
+  const sc = s.scale * (0.76 + s.zDepth * 0.2);
+
+  for (const seg of segments) {
+    const wave = Math.sin(s.swimPhase - seg.lag) * seg.amp;
+    const wx = s.x + fwdX * seg.s * sc + perpX * wave;
+    const wy = s.y + fwdY * seg.s * sc + perpY * wave;
+    const segSlope = Math.cos(s.swimPhase - seg.lag) * seg.amp * 0.09;
+
+    const sp = sprites.getGlyph(seg.char, seg.col, glow, 5.8, bankFlash > 0.55 ? 6.5 : 4.2);
+    ctx.save();
+    ctx.globalAlpha = depthAlpha;
+    ctx.translate(wx, wy);
+    ctx.rotate(wrappedTilt + segSlope);
+    ctx.scale(sc, sc * scaleY);
+    ctx.drawImage(
+      sp.canvas,
+      -sp.logicalWidth * 0.5,
+      -sp.logicalHeight * 0.5,
+      sp.logicalWidth,
+      sp.logicalHeight
+    );
+    ctx.restore();
+  }
+}
+
+function renderFishingEvent(
+  ctx: CanvasRenderingContext2D,
+  fe: FishingLineState,
+  zoom: number,
+  sprites: SpriteCache
+): void {
+  const isTaut = fe.phase === 'hooked' || fe.phase === 'reeling';
+
+  // Water surface meniscus ripple around line entry
+  ctx.save();
+  const surfRipple = 0.24 + 0.14 * Math.sin(fe.lineSwayPhase * 2.2);
+  ctx.strokeStyle = `rgba(176, 232, 255, ${surfRipple.toFixed(3)})`;
+  ctx.lineWidth = 0.9 / zoom;
+  ctx.beginPath();
+  ctx.ellipse(fe.x, 9, isTaut ? 11 : 7, 2.2, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Fine monofilament line descending from surface to hook
+  ctx.strokeStyle = isTaut ? 'rgba(220, 245, 255, 0.56)' : 'rgba(182, 224, 248, 0.36)';
+  ctx.lineWidth = (isTaut ? 1.05 : 0.8) / zoom;
+  ctx.beginPath();
+  ctx.moveTo(fe.x, -24);
+  if (isTaut) {
+    ctx.lineTo(fe.hookX, fe.hookY - 3);
+  } else {
+    const midX = fe.x + fe.swayOffset * 0.45;
+    const midY = Math.max(4, fe.hookY * 0.55);
+    ctx.quadraticCurveTo(midX, midY, fe.hookX, fe.hookY - 3);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // Tiny split-shot sinker above the hook
+  const sinkerSp = sprites.getGlyph('·', '#8eb6d4', 'rgba(142, 182, 212, 0.45)', 7.0, 3.0);
+  ctx.save();
+  ctx.globalAlpha = 0.78;
+  ctx.drawImage(
+    sinkerSp.canvas,
+    fe.hookX - sinkerSp.logicalWidth * 0.5,
+    fe.hookY - 12 - sinkerSp.logicalHeight * 0.5,
+    sinkerSp.logicalWidth,
+    sinkerSp.logicalHeight
+  );
+
+  // Curved steel J-hook
+  const hookSp = sprites.getGlyph('¿', '#c8e4f7', 'rgba(180, 228, 255, 0.65)', 7.2, 4.5);
+  ctx.globalAlpha = 0.92;
+  ctx.drawImage(
+    hookSp.canvas,
+    fe.hookX - hookSp.logicalWidth * 0.5,
+    fe.hookY - hookSp.logicalHeight * 0.5,
+    hookSp.logicalWidth,
+    hookSp.logicalHeight
+  );
+
+  // Tiny glinting lure/bait when waiting for a bite
+  if (fe.phase === 'lowering' || fe.phase === 'waiting') {
+    const glintAlpha = 0.55 + 0.35 * Math.sin(fe.lureGlint);
+    const baitSp = sprites.getGlyph('✦', '#ffe8a8', 'rgba(255, 226, 138, 0.85)', 6.0, 6.5);
+    ctx.globalAlpha = glintAlpha;
+    ctx.drawImage(
+      baitSp.canvas,
+      fe.hookX + 1.5 - baitSp.logicalWidth * 0.5,
+      fe.hookY + 2.5 - baitSp.logicalHeight * 0.5,
+      baitSp.logicalWidth,
+      baitSp.logicalHeight
+    );
+  }
+  ctx.restore();
+}
+
+function renderPhantomDrifter(
+  ctx: CanvasRenderingContext2D,
+  p: PhantomDrifterEntity,
+  sprites: SpriteCache
+): void {
+  const depthAlpha = 0.56 + p.zDepth * 0.34;
+  // Translucent pelagic sea angel (clione) with rhythmic flapping wings & warm glowing heart
+  const flap = Math.sin(p.phase);
+  const wingSpread = 7.5 + flap * 3.8;
+  const wingY = -1.5 - flap * 2.4;
+  const tilt = Math.cos(p.angle) >= 0 ? 0.14 : -0.14;
+
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(tilt);
+  ctx.scale(p.scale, p.scale);
+
+  const aura = ctx.createRadialGradient(0, -1, 1.5, 0, -1, 16);
+  aura.addColorStop(0, 'rgba(255, 198, 218, 0.24)');
+  aura.addColorStop(0.6, 'rgba(176, 212, 255, 0.08)');
+  aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(0, -1, 16, 0, Math.PI * 2);
+  ctx.fill();
+
+  const parts = [
+    { char: '^', dx: -2.2, dy: -8.5, col: '#d8eeff', glow: 'rgba(192, 232, 255, 0.6)' },
+    { char: '^', dx: 2.2, dy: -8.5, col: '#d8eeff', glow: 'rgba(192, 232, 255, 0.6)' },
+    { char: '(', dx: -4.2, dy: -4.2, col: '#a8d4f5', glow: 'rgba(168, 212, 245, 0.5)' },
+    { char: ')', dx: 4.2, dy: -4.2, col: '#a8d4f5', glow: 'rgba(168, 212, 245, 0.5)' },
+    { char: '✦', dx: 0, dy: -1.8, col: '#ffc4dc', glow: 'rgba(255, 168, 206, 0.85)' },
+    { char: '~', dx: -wingSpread, dy: wingY, col: '#cceaff', glow: 'rgba(182, 230, 255, 0.6)' },
+    { char: '~', dx: wingSpread, dy: wingY, col: '#cceaff', glow: 'rgba(182, 230, 255, 0.6)' },
+    { char: ':', dx: 0, dy: 3.4, col: '#9cc8ed', glow: 'rgba(156, 200, 237, 0.45)' },
+    { char: 'v', dx: 0, dy: 7.8, col: '#84b2db', glow: 'rgba(132, 178, 219, 0.4)' },
+  ];
+
+  ctx.globalAlpha = depthAlpha * 0.92;
+  for (const part of parts) {
+    const sp = sprites.getGlyph(part.char, part.col, part.glow, 6.2, 6.0);
+    ctx.drawImage(
+      sp.canvas,
+      part.dx - sp.logicalWidth * 0.5,
+      part.dy - sp.logicalHeight * 0.5,
+      sp.logicalWidth,
+      sp.logicalHeight
     );
   }
   ctx.restore();
@@ -592,6 +981,84 @@ function renderRareVisitor(
         sprite.logicalWidth,
         sprite.logicalHeight
       );
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (v.kind === 'tuna') {
+    // Sleek thunniform bluefin tuna: rigid muscular torso, finlets, rapid forked crescent tail
+    const facingRight = Math.cos(v.angle) >= 0;
+    const fwdX = Math.cos(v.angle);
+    const fwdY = Math.sin(v.angle);
+    const perpX = -fwdY;
+    const perpY = fwdX;
+    const baseTilt = facingRight ? v.angle : v.angle - Math.PI;
+    const wrappedTilt = Math.atan2(Math.sin(baseTilt), Math.cos(baseTilt));
+
+    const backCol = '#5c97db';
+    const flankCol = '#b5dcff';
+    const silverCol = '#e6f6ff';
+    const glow = 'rgba(110, 178, 240, 0.48)';
+
+    const segments = facingRight
+      ? [
+          { char: '>', s: 28, dy: 0, amp: 0.1, lag: 0, col: silverCol, size: 8.0 },
+          { char: '/', s: 21, dy: -3.8, amp: 0.15, lag: 0.2, col: backCol, size: 7.4 },
+          { char: '°', s: 19, dy: -1.4, amp: 0.15, lag: 0.25, col: silverCol, size: 8.2 },
+          { char: ')', s: 13, dy: 0, amp: 0.2, lag: 0.4, col: flankCol, size: 8.4 },
+          { char: '/', s: 7, dy: -7.8, amp: 0.3, lag: 0.6, col: backCol, size: 7.4 }, // dorsal fin
+          { char: '=', s: 5, dy: -2.4, amp: 0.35, lag: 0.65, col: backCol, size: 8.0 },
+          { char: '=', s: 5, dy: 2.8, amp: 0.35, lag: 0.65, col: silverCol, size: 8.0 },
+          { char: '\\', s: 4, dy: 6.4, amp: 0.4, lag: 0.7, col: flankCol, size: 6.8 }, // pectoral/pelvic
+          { char: '=', s: -3, dy: -1.6, amp: 0.65, lag: 1.1, col: backCol, size: 7.8 },
+          { char: '=', s: -3, dy: 2.2, amp: 0.65, lag: 1.1, col: silverCol, size: 7.8 },
+          { char: '\'', s: -9, dy: -4.2, amp: 1.1, lag: 1.5, col: backCol, size: 6.2 }, // dorsal finlet
+          { char: '\'', s: -14, dy: -3.5, amp: 1.6, lag: 1.9, col: backCol, size: 6.0 },
+          { char: '-', s: -12, dy: 0.2, amp: 1.4, lag: 1.8, col: flankCol, size: 7.6 },
+          { char: '-', s: -19, dy: 0.2, amp: 2.6, lag: 2.4, col: flankCol, size: 7.2 },
+          { char: '/', s: -25.5, dy: -4.6, amp: 4.5, lag: 3.0, col: silverCol, size: 7.8 }, // crescent tail upper
+          { char: '\\', s: -25.5, dy: 4.8, amp: 4.5, lag: 3.0, col: silverCol, size: 7.8 }, // crescent tail lower
+        ]
+      : [
+          { char: '<', s: 28, dy: 0, amp: 0.1, lag: 0, col: silverCol, size: 8.0 },
+          { char: '\\', s: 21, dy: -3.8, amp: 0.15, lag: 0.2, col: backCol, size: 7.4 },
+          { char: '°', s: 19, dy: -1.4, amp: 0.15, lag: 0.25, col: silverCol, size: 8.2 },
+          { char: '(', s: 13, dy: 0, amp: 0.2, lag: 0.4, col: flankCol, size: 8.4 },
+          { char: '\\', s: 7, dy: -7.8, amp: 0.3, lag: 0.6, col: backCol, size: 7.4 },
+          { char: '=', s: 5, dy: -2.4, amp: 0.35, lag: 0.65, col: backCol, size: 8.0 },
+          { char: '=', s: 5, dy: 2.8, amp: 0.35, lag: 0.65, col: silverCol, size: 8.0 },
+          { char: '/', s: 4, dy: 6.4, amp: 0.4, lag: 0.7, col: flankCol, size: 6.8 },
+          { char: '=', s: -3, dy: -1.6, amp: 0.65, lag: 1.1, col: backCol, size: 7.8 },
+          { char: '=', s: -3, dy: 2.2, amp: 0.65, lag: 1.1, col: silverCol, size: 7.8 },
+          { char: '\'', s: -9, dy: -4.2, amp: 1.1, lag: 1.5, col: backCol, size: 6.2 },
+          { char: '\'', s: -14, dy: -3.5, amp: 1.6, lag: 1.9, col: backCol, size: 6.0 },
+          { char: '-', s: -12, dy: 0.2, amp: 1.4, lag: 1.8, col: flankCol, size: 7.6 },
+          { char: '-', s: -19, dy: 0.2, amp: 2.6, lag: 2.4, col: flankCol, size: 7.2 },
+          { char: '\\', s: -25.5, dy: -4.6, amp: 4.5, lag: 3.0, col: silverCol, size: 7.8 },
+          { char: '/', s: -25.5, dy: 4.8, amp: 4.5, lag: 3.0, col: silverCol, size: 7.8 },
+        ];
+
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    for (const seg of segments) {
+      const wave = Math.sin(v.swimPhase - seg.lag) * seg.amp;
+      const wx = v.x + fwdX * seg.s + perpX * (seg.dy + wave);
+      const wy = v.y + fwdY * seg.s + perpY * (seg.dy + wave);
+      const segSlope = Math.cos(v.swimPhase - seg.lag) * seg.amp * 0.05;
+
+      const sp = sprites.getGlyph(seg.char, seg.col, glow, seg.size, 5.5);
+      ctx.save();
+      ctx.translate(wx, wy);
+      ctx.rotate(wrappedTilt + segSlope);
+      ctx.drawImage(
+        sp.canvas,
+        -sp.logicalWidth * 0.5,
+        -sp.logicalHeight * 0.5,
+        sp.logicalWidth,
+        sp.logicalHeight
+      );
+      ctx.restore();
     }
     ctx.restore();
     return;
@@ -768,8 +1235,12 @@ function renderVolumetricJellyfish(
   ctx.translate(j.x, j.y);
   ctx.rotate(tilt);
   ctx.scale(1, auraRy / auraRx);
+  const pulseLumen = j.pulsePhase >= 0.04 && j.pulsePhase <= 0.34
+    ? 1 + Math.sin(((j.pulsePhase - 0.04) / 0.3) * Math.PI) * 0.35
+    : 1;
+  const baseGlowAlpha = Math.min(0.4, (j.isFavorite ? 0.28 : 0.2) * pulseLumen);
   const auraGrad = ctx.createRadialGradient(0, -auraRx * 0.12, auraRx * 0.08, 0, 0, auraRx);
-  auraGrad.addColorStop(0, palette.glow.replace(/[\d.]+\)$/, j.isFavorite ? '0.28)' : '0.2)'));
+  auraGrad.addColorStop(0, palette.glow.replace(/[\d.]+\)$/, `${baseGlowAlpha.toFixed(2)})`));
   auraGrad.addColorStop(0.65, palette.tentacleGlow.replace(/[\d.]+\)$/, '0.1)'));
   auraGrad.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.globalAlpha = opacity;

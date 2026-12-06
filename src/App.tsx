@@ -39,12 +39,15 @@ export default function App() {
   const [hudVisible, setHudVisible] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [feedSignal, setFeedSignal] = useState(0);
+  const [feedTargetSignal, setFeedTargetSignal] = useState({ id: 0, seq: 0 });
   const [adoptSignal, setAdoptSignal] = useState(0);
   const [removeCorpseSignal, setRemoveCorpseSignal] = useState({ id: 0, seq: 0 });
   const [pendingCorpseRemoval, setPendingCorpseRemoval] =
     useState<PersistedCorpseSnapshot | null>(null);
   const [pendingKillJellyfish, setPendingKillJellyfish] =
     useState<PersistedJellyfishSnapshot | null>(null);
+  const [inspectedJellyfishId, setInspectedJellyfishId] = useState<number | null>(null);
+  const [focusedJellyfishId, setFocusedJellyfishId] = useState<number | null>(null);
   const [activeFoodCount, setActiveFoodCount] = useState(0);
   const [zoom, setZoom] = useState(1.0);
   const [zoomSignal, setZoomSignal] = useState({ target: 1.0, seq: 0 });
@@ -117,7 +120,22 @@ export default function App() {
     };
   }, []);
 
-  // Screen Wake Lock
+  useEffect(() => {
+    if (
+      inspectedJellyfishId !== null &&
+      !persisted.jellyfish.some((j) => j.id === inspectedJellyfishId)
+    ) {
+      setInspectedJellyfishId(null);
+    }
+    if (
+      focusedJellyfishId !== null &&
+      !persisted.jellyfish.some((j) => j.id === focusedJellyfishId)
+    ) {
+      setFocusedJellyfishId(null);
+    }
+  }, [persisted.jellyfish, inspectedJellyfishId, focusedJellyfishId]);
+
+  // Screen Wake Lock with automatic recovery on focus, initial interaction, and timer
   useEffect(() => {
     const nav = navigator as Navigator & {
       wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
@@ -142,6 +160,10 @@ export default function App() {
         return;
       }
 
+      if (wakeLockRef.current || document.visibilityState !== 'visible') {
+        return;
+      }
+
       try {
         const sentinel = await nav.wakeLock!.request('screen');
         if (cancelled) {
@@ -151,6 +173,7 @@ export default function App() {
         wakeLockRef.current = sentinel;
         setWakeLockStatus('active');
         sentinel.addEventListener?.('release', () => {
+          wakeLockRef.current = null;
           if (!cancelled) setWakeLockStatus('inactive');
         });
       } catch {
@@ -164,11 +187,36 @@ export default function App() {
         void acquire();
       }
     };
+    const handleFocus = () => {
+      if (persisted.settings.wakeLockEnabled) {
+        void acquire();
+      }
+    };
+    const handleFirstInteraction = () => {
+      if (persisted.settings.wakeLockEnabled && !wakeLockRef.current) {
+        void acquire();
+      }
+    };
+
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('pointerdown', handleFirstInteraction, { once: true, passive: true });
+    const safetyInterval = window.setInterval(() => {
+      if (
+        document.visibilityState === 'visible' &&
+        persisted.settings.wakeLockEnabled &&
+        !wakeLockRef.current
+      ) {
+        void acquire();
+      }
+    }, 45_000);
 
     return () => {
       cancelled = true;
+      window.clearInterval(safetyInterval);
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pointerdown', handleFirstInteraction);
       if (wakeLockRef.current) {
         void wakeLockRef.current.release().catch(() => undefined);
         wakeLockRef.current = null;
@@ -361,6 +409,8 @@ export default function App() {
     audioRef.current?.setEnabled(false);
     setPendingCorpseRemoval(null);
     setPendingKillJellyfish(null);
+    setInspectedJellyfishId(null);
+    setFocusedJellyfishId(null);
     setZoom(1.0);
     setPanMode(false);
     if (serverSyncState === 'live') {
@@ -381,6 +431,8 @@ export default function App() {
     (imported: PersistedState) => {
       setPendingCorpseRemoval(null);
       setPendingKillJellyfish(null);
+      setInspectedJellyfishId(null);
+      setFocusedJellyfishId(null);
       if (serverSyncState === 'live') {
         void importStateOnServer(imported).then((updated) => {
           const next = updated ?? imported;
@@ -396,6 +448,15 @@ export default function App() {
     [serverSyncState, applyServerState]
   );
 
+  const inspectedJellyfish =
+    inspectedJellyfishId !== null
+      ? persisted.jellyfish.find((j) => j.id === inspectedJellyfishId) ?? null
+      : null;
+  const focusedJellyfish =
+    focusedJellyfishId !== null
+      ? persisted.jellyfish.find((j) => j.id === focusedJellyfishId) ?? null
+      : null;
+
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#02050e]">
       <AquariumCanvas
@@ -404,16 +465,20 @@ export default function App() {
         serverConnected={serverSyncState === 'live'}
         audioEngine={audioRef.current}
         feedSignal={feedSignal}
+        feedTargetSignal={feedTargetSignal}
         zoomSignal={zoomSignal}
         adoptSignal={adoptSignal}
         removeCorpseSignal={removeCorpseSignal}
         panMode={panMode}
+        inspectedJellyfishId={inspectedJellyfishId}
+        focusedJellyfishId={focusedJellyfishId}
         onRosterSync={handleRosterSync}
         onJellyfishAte={handleJellyfishAte}
         onJellyfishStressDeath={handleJellyfishStressDeath}
         onSharkAteJellyfish={handleSharkAteJellyfish}
         onSelectCorpse={(corpse) => setPendingCorpseRemoval(corpse)}
-        onSelectJellyfish={(jellyfish) => setPendingKillJellyfish(jellyfish)}
+        onInspectJellyfish={setInspectedJellyfishId}
+        onFocusJellyfish={setFocusedJellyfishId}
         onFoodCountChange={setActiveFoodCount}
         onZoomChanged={setZoom}
         onPixelShiftChange={setHudShift}
@@ -431,11 +496,16 @@ export default function App() {
         hudShift={hudShift}
         pendingCorpseRemoval={pendingCorpseRemoval}
         pendingKillJellyfish={pendingKillJellyfish}
+        inspectedJellyfish={inspectedJellyfish}
+        focusedJellyfish={focusedJellyfish}
         serverSyncState={serverSyncState}
         onToggleHud={() => setHudVisible((v) => !v)}
         onOpenDrawer={() => setDrawerOpen(true)}
         onCloseDrawer={() => setDrawerOpen(false)}
         onFeed={() => setFeedSignal((n) => n + 1)}
+        onFeedTarget={(jellyfishId) =>
+          setFeedTargetSignal((prev) => ({ id: jellyfishId, seq: prev.seq + 1 }))
+        }
         onAdoptJellyfish={handleAdoptJellyfish}
         onZoomStep={(nextZoom) =>
           setZoomSignal((prev) => ({ target: nextZoom, seq: prev.seq + 1 }))
@@ -445,6 +515,8 @@ export default function App() {
         onToggleFullscreen={handleToggleFullscreen}
         onUpdateSettings={handleUpdateSettings}
         onUpdateJellyfish={handleUpdateJellyfish}
+        onInspectJellyfish={setInspectedJellyfishId}
+        onFocusJellyfish={setFocusedJellyfishId}
         onImportState={handleImportState}
         onResetTank={handleResetTank}
         onRequestRemoveCorpse={(corpse) => setPendingCorpseRemoval(corpse)}
