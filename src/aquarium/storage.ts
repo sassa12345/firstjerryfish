@@ -42,11 +42,18 @@ export function loadLocalCacheState(): PersistedState {
   }
 }
 
-export function saveLocalCacheState(state: PersistedState): void {
+let lastLocalCacheWriteAt = 0;
+
+export function saveLocalCacheState(state: PersistedState, force = false): void {
+  const now = Date.now();
+  if (!force && now - lastLocalCacheWriteAt < 10_000) {
+    return;
+  }
+  lastLocalCacheWriteAt = now;
   try {
     const payload: PersistedState = {
       ...state,
-      lastSavedAt: Date.now(),
+      lastSavedAt: now,
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch {

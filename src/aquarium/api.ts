@@ -188,6 +188,10 @@ export function requestSharkEatOnServer(id: number): Promise<PersistedState | nu
   return postJson('/api/tank/shark-eat', { id });
 }
 
+export function requestPredatorEatOnServer(id: number): Promise<PersistedState | null> {
+  return postJson('/api/tank/predator-eat', { id });
+}
+
 export function requestRemoveCorpseOnServer(id: number): Promise<PersistedState | null> {
   return postJson('/api/tank/corpse/remove', { id });
 }

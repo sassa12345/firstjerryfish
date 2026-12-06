@@ -8,7 +8,18 @@ export type GrowthStage = 0 | 1 | 2 | 3;
 
 export type TankExpansion = 0.75 | 1 | 1.6 | 2.4;
 
-export type DeathCause = 'lifespan' | 'starvation' | 'culled' | 'stress';
+export type DeathCause = 'lifespan' | 'starvation' | 'culled' | 'stress' | 'temperature';
+
+export type WaterTempStatus = 'optimal' | 'cold' | 'warm';
+
+export interface TankEnvironmentState {
+  waterTempC: number;
+  waterTempStatus: WaterTempStatus;
+  dayKey: string;
+  pendingTempDeathTimes: number[];
+}
+
+export type AutoReloadMinutes = 0 | 15 | 30 | 60;
 
 export interface AquariumSettings {
   timeMode: TimeMode;
@@ -16,6 +27,7 @@ export interface AquariumSettings {
   soundEnabled: boolean;
   wakeLockEnabled: boolean;
   burnInShiftEnabled: boolean;
+  autoReloadMinutes: AutoReloadMinutes;
   tankExpansion: TankExpansion;
 }
 
@@ -58,6 +70,7 @@ export interface PersistedState {
   totalDiedCount: number;
   jellyfish: PersistedJellyfishSnapshot[];
   corpses: PersistedCorpseSnapshot[];
+  environment: TankEnvironmentState;
   settings: AquariumSettings;
 }
 
@@ -196,7 +209,7 @@ export interface PhantomDrifterEntity {
   preferredDepthRatio: number;
 }
 
-export type RareVisitorKind = 'anglerfish' | 'sunfish' | 'shark' | 'tuna' | 'ray';
+export type RareVisitorKind = 'anglerfish' | 'sunfish' | 'shark' | 'tuna' | 'ray' | 'turtle';
 
 export interface RareVisitorEntity {
   id: number;
@@ -439,6 +452,7 @@ export interface TankSimulationState {
   phantomDrifters: PhantomDrifterEntity[];
   rareVisitor: RareVisitorEntity | null;
   rareVisitorTimer: number;
+  turtleTimer: number;
   sharkCooldownTimer: number;
   fishingEvent: FishingLineState | null;
   fishingTimer: number;

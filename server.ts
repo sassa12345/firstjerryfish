@@ -76,6 +76,7 @@ async function startServer(): Promise<void> {
   let lastDiskSaveAt = Date.now();
 
   const broadcastState = () => {
+    if (sseClients.size === 0) return;
     const payload = `data: ${JSON.stringify(liveState)}\n\n`;
     for (const client of sseClients) {
       try {
@@ -100,7 +101,9 @@ async function startServer(): Promise<void> {
     try {
       const now = Date.now();
       const dtSeconds = Math.max(0.5, Math.min(30, (now - liveState.lastSavedAt) / 1000));
-      const result = stepHeadlessEcology(liveState, dtSeconds);
+      const result = stepHeadlessEcology(liveState, dtSeconds, {
+        simulateTurtlePredation: sseClients.size === 0,
+      });
       liveState = result.state;
       broadcastState();
 
@@ -356,7 +359,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, state: liveState });
   });
 
-  app.post('/api/tank/shark-eat', async (req: Request, res: Response) => {
+  const handlePredatorEat = async (req: Request, res: Response) => {
     const id = Number((req.body as { id?: unknown })?.id);
     if (!Number.isFinite(id)) {
       res.status(400).json({ error: 'invalid_id' });
@@ -383,7 +386,10 @@ async function startServer(): Promise<void> {
       true
     );
     res.json({ ok: true, state: liveState });
-  });
+  };
+
+  app.post('/api/tank/shark-eat', handlePredatorEat);
+  app.post('/api/tank/predator-eat', handlePredatorEat);
 
   app.post('/api/tank/corpse/remove', async (req: Request, res: Response) => {
     const id = Number((req.body as { id?: unknown })?.id);

@@ -101,7 +101,8 @@ export function renderAquarium(
     ctx.restore();
   }
 
-  // Soft abyssal bioluminescent haze patches drifting calmly in the deep
+  // Soft abyssal bioluminescent haze patches drifting calmly in the deep (tinted subtly by water temp)
+  const tempStatus = persisted.environment?.waterTempStatus ?? 'optimal';
   ctx.save();
   const veilCount = Math.max(2, Math.round(2 * sim.lastExpansionSynced));
   for (let i = 0; i < veilCount; i++) {
@@ -111,10 +112,19 @@ export function renderAquarium(
       seabedY * (0.3 + ((i * 0.27) % 0.42)) + Math.cos(time * 0.019 + i * 1.6) * 24;
     const vr = Math.min(worldWidth, worldHeight) * 0.28;
     const veilGrad = ctx.createRadialGradient(vx, vy, 8, vx, vy, vr);
-    veilGrad.addColorStop(
-      0,
-      i % 2 === 0 ? 'rgba(66, 212, 232, 0.036)' : 'rgba(148, 132, 245, 0.034)'
-    );
+    const veilColor =
+      tempStatus === 'cold'
+        ? i % 2 === 0
+          ? 'rgba(76, 174, 255, 0.048)'
+          : 'rgba(116, 212, 255, 0.04)'
+        : tempStatus === 'warm'
+        ? i % 2 === 0
+          ? 'rgba(255, 154, 98, 0.044)'
+          : 'rgba(245, 128, 118, 0.036)'
+        : i % 2 === 0
+        ? 'rgba(66, 212, 232, 0.036)'
+        : 'rgba(148, 132, 245, 0.034)';
+    veilGrad.addColorStop(0, veilColor);
     veilGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = veilGrad;
     ctx.beginPath();
@@ -1263,6 +1273,128 @@ function renderRareVisitor(
         sp.logicalHeight
       );
       ctx.restore();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (v.kind === 'turtle') {
+    const facingRight = Math.cos(v.angle) >= 0;
+    const dir = facingRight ? 1 : -1;
+    const baseTilt = facingRight ? v.angle : v.angle - Math.PI;
+    const wrappedTilt = Math.atan2(Math.sin(baseTilt), Math.cos(baseTilt));
+
+    const shellCol = '#5fc4a4';
+    const shellHiCol = '#8ce3bf';
+    const flipperCol = '#3d8f7a';
+    const eyeCol = '#e8fff6';
+    const glow = 'rgba(95, 196, 164, 0.46)';
+    const flap = Math.sin(v.swimPhase);
+
+    const cells = [
+      // Far-side peeking pectoral flipper
+      {
+        char: '~',
+        dx: dir * 10.5,
+        dy: -5.2 - Math.max(0, -flap) * 2.8,
+        col: flipperCol,
+        size: 6.8,
+        blur: 3.5,
+      },
+      // Domed scute carapace arch & shell rim
+      { char: '_', dx: -dir * 3.5, dy: -8.6, col: shellHiCol, size: 7.4, blur: 4.5 },
+      { char: '_', dx: dir * 3.0, dy: -8.6, col: shellHiCol, size: 7.4, blur: 4.5 },
+      {
+        char: dir === 1 ? '\\' : '/',
+        dx: dir * 9.0,
+        dy: -5.0,
+        col: shellCol,
+        size: 7.6,
+        blur: 4.5,
+      },
+      {
+        char: dir === 1 ? '/' : '\\',
+        dx: -dir * 9.8,
+        dy: -4.8,
+        col: shellCol,
+        size: 7.6,
+        blur: 4.5,
+      },
+      { char: '#', dx: dir * 2.2, dy: -3.2, col: shellHiCol, size: 7.8, blur: 5.0 },
+      { char: '=', dx: -dir * 4.2, dy: -3.2, col: shellCol, size: 7.6, blur: 4.5 },
+      {
+        char: dir === 1 ? ')' : '(',
+        dx: dir * 10.6,
+        dy: -0.2,
+        col: shellCol,
+        size: 7.8,
+        blur: 4.5,
+      },
+      {
+        char: dir === 1 ? '(' : ')',
+        dx: -dir * 11.4,
+        dy: 0.0,
+        col: shellCol,
+        size: 7.6,
+        blur: 4.5,
+      },
+      { char: '=', dx: -dir * 5.2, dy: 2.4, col: flipperCol, size: 7.2, blur: 4.0 },
+      { char: '=', dx: 0, dy: 2.6, col: shellCol, size: 7.4, blur: 4.0 },
+      { char: '=', dx: dir * 5.4, dy: 2.2, col: flipperCol, size: 7.2, blur: 4.0 },
+      // Extended head, eye & gentle beak
+      { char: '-', dx: dir * 13.8, dy: -1.5, col: shellHiCol, size: 7.2, blur: 4.5 },
+      { char: '°', dx: dir * 17.6, dy: -2.4, col: eyeCol, size: 7.8, blur: 6.5 },
+      { char: '_', dx: dir * 17.2, dy: 0.5, col: flipperCol, size: 6.8, blur: 4.0 },
+      {
+        char: dir === 1 ? '>' : '<',
+        dx: dir * 20.6,
+        dy: -1.3,
+        col: shellHiCol,
+        size: 7.4,
+        blur: 5.0,
+      },
+      // Sweeping front pectoral flipper
+      {
+        char: '~',
+        dx: dir * 7.8,
+        dy: 3.4 + flap * 2.0,
+        col: shellHiCol,
+        size: 7.4,
+        blur: 4.5,
+      },
+      {
+        char: dir === 1 ? '/' : '\\',
+        dx: dir * (5.2 - flap * 2.2),
+        dy: 7.0 + flap * 4.8,
+        col: flipperCol,
+        size: 7.8,
+        blur: 4.5,
+      },
+      // Trailing rear flipper & short tail
+      { char: '-', dx: -dir * 14.8, dy: 0.5, col: flipperCol, size: 6.6, blur: 3.5 },
+      {
+        char: dir === 1 ? '/' : '\\',
+        dx: -dir * 14.2,
+        dy: 3.6 - flap * 1.6,
+        col: flipperCol,
+        size: 7.2,
+        blur: 4.0,
+      },
+    ];
+
+    ctx.save();
+    ctx.translate(v.x, v.y);
+    ctx.rotate(wrappedTilt);
+    ctx.globalAlpha = 0.88;
+    for (const c of cells) {
+      const sp = sprites.getGlyph(c.char, c.col, glow, c.size, c.blur);
+      ctx.drawImage(
+        sp.canvas,
+        c.dx - sp.logicalWidth * 0.5,
+        c.dy - sp.logicalHeight * 0.5,
+        sp.logicalWidth,
+        sp.logicalHeight
+      );
     }
     ctx.restore();
     return;

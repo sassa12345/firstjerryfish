@@ -46,6 +46,7 @@ interface AquariumCanvasProps {
   onJellyfishAte: (events: { jellyfishId: number; nutrition: number }[]) => void;
   onJellyfishStressDeath: (jellyfishId: number) => void;
   onSharkAteJellyfish: (jellyfishId: number) => void;
+  onTurtleAteJellyfish: (jellyfishId: number) => void;
   onSelectCorpse: (corpse: PersistedCorpseSnapshot) => void;
   onInspectJellyfish: (jellyfishId: number | null) => void;
   onFocusJellyfish: (jellyfishId: number | null) => void;
@@ -70,6 +71,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   onJellyfishAte,
   onJellyfishStressDeath,
   onSharkAteJellyfish,
+  onTurtleAteJellyfish,
   onSelectCorpse,
   onInspectJellyfish,
   onFocusJellyfish,
@@ -90,6 +92,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   const onJellyfishAteRef = useRef(onJellyfishAte);
   const onJellyfishStressDeathRef = useRef(onJellyfishStressDeath);
   const onSharkAteJellyfishRef = useRef(onSharkAteJellyfish);
+  const onTurtleAteJellyfishRef = useRef(onTurtleAteJellyfish);
   const onSelectCorpseRef = useRef(onSelectCorpse);
   const onInspectJellyfishRef = useRef(onInspectJellyfish);
   const onFocusJellyfishRef = useRef(onFocusJellyfish);
@@ -105,6 +108,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   onJellyfishAteRef.current = onJellyfishAte;
   onJellyfishStressDeathRef.current = onJellyfishStressDeath;
   onSharkAteJellyfishRef.current = onSharkAteJellyfish;
+  onTurtleAteJellyfishRef.current = onTurtleAteJellyfish;
   onSelectCorpseRef.current = onSelectCorpse;
   onInspectJellyfishRef.current = onInspectJellyfish;
   onFocusJellyfishRef.current = onFocusJellyfish;
@@ -259,7 +263,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     }
 
     const updateCanvasSize = () => {
-      const dpr = Math.min(Math.max(window.devicePixelRatio || 2, 2), 3);
+      const dpr = Math.min(Math.max(window.devicePixelRatio || 1.5, 1.5), 2);
       const rect = canvas.getBoundingClientRect();
       const w = Math.max(320, Math.floor(rect.width));
       const h = Math.max(320, Math.floor(rect.height));
@@ -293,70 +297,77 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       const currentPersisted = persistedRef.current;
 
       if (sim && sprites) {
-        sim.focusedJellyfishId = focusedJellyfishIdRef.current;
+        try {
+          sim.focusedJellyfishId = focusedJellyfishIdRef.current;
 
-        if (focusZoomTargetRef.current !== null) {
-          const zDiff = focusZoomTargetRef.current - sim.zoom;
-          if (Math.abs(zDiff) < 0.01) {
-            sim.zoom = focusZoomTargetRef.current;
-            focusZoomTargetRef.current = null;
-            clampCamera(sim);
-            onZoomChangedRef.current(sim.zoom);
-          } else {
-            sim.zoom += zDiff * Math.min(1, Math.max(0.001, dt) * 4.5);
-            clampCamera(sim);
+          if (focusZoomTargetRef.current !== null) {
+            const zDiff = focusZoomTargetRef.current - sim.zoom;
+            if (Math.abs(zDiff) < 0.01) {
+              sim.zoom = focusZoomTargetRef.current;
+              focusZoomTargetRef.current = null;
+              clampCamera(sim);
+              onZoomChangedRef.current(sim.zoom);
+            } else {
+              sim.zoom += zDiff * Math.min(1, Math.max(0.001, dt) * 4.5);
+              clampCamera(sim);
+            }
           }
+
+          stepSimulation(sim, currentPersisted, dt, {
+            serverAuthoritative: serverConnectedRef.current,
+            onEatSound: (isFav) => {
+              if (isFav) {
+                audioEngine.playEatChime();
+              }
+            },
+            onBubblePop: () => {
+              if (Math.random() < 0.3) {
+                audioEngine.playBubblePlink();
+              }
+            },
+            onJellyfishAte: (events) => {
+              onJellyfishAteRef.current(events);
+            },
+            onJellyfishStressDeath: (jellyfishId) => {
+              onJellyfishStressDeathRef.current(jellyfishId);
+            },
+            onSharkAteJellyfish: (jellyfishId) => {
+              onSharkAteJellyfishRef.current(jellyfishId);
+            },
+            onTurtleAteJellyfish: (jellyfishId) => {
+              onTurtleAteJellyfishRef.current(jellyfishId);
+            },
+            onRosterChanged: (snapshots, corpses, deltas) => {
+              // When connected to continuous server, server SSE is authoritative for stats/roster;
+              // only push local roster sync when running in offline fallback mode.
+              if (!serverConnectedRef.current) {
+                onRosterSyncRef.current(snapshots, corpses, deltas);
+              }
+            },
+          });
+
+          if (sim.foods.length !== lastFoodCount) {
+            lastFoodCount = sim.foods.length;
+            onFoodCountRef.current?.(lastFoodCount);
+          }
+
+          const shift = currentPersisted.settings.burnInShiftEnabled
+            ? {
+                x: Math.sin(sim.time * 0.026) * 8,
+                y: Math.cos(sim.time * 0.019) * 5,
+              }
+            : { x: 0, y: 0 };
+
+          shiftNotifyAcc += dt;
+          if (shiftNotifyAcc > 1.5 && onPixelShiftRef.current) {
+            shiftNotifyAcc = 0;
+            onPixelShiftRef.current({ x: Math.round(shift.x * 0.4), y: Math.round(shift.y * 0.4) });
+          }
+
+          renderAquarium(ctx, sim, currentPersisted, sprites, shift);
+        } catch (err) {
+          console.error('Aquarium frame error recovered:', err);
         }
-
-        stepSimulation(sim, currentPersisted, dt, {
-          serverAuthoritative: serverConnectedRef.current,
-          onEatSound: (isFav) => {
-            if (isFav) {
-              audioEngine.playEatChime();
-            }
-          },
-          onBubblePop: () => {
-            if (Math.random() < 0.3) {
-              audioEngine.playBubblePlink();
-            }
-          },
-          onJellyfishAte: (events) => {
-            onJellyfishAteRef.current(events);
-          },
-          onJellyfishStressDeath: (jellyfishId) => {
-            onJellyfishStressDeathRef.current(jellyfishId);
-          },
-          onSharkAteJellyfish: (jellyfishId) => {
-            onSharkAteJellyfishRef.current(jellyfishId);
-          },
-          onRosterChanged: (snapshots, corpses, deltas) => {
-            // When connected to continuous server, server SSE is authoritative for stats/roster;
-            // only push local roster sync when running in offline fallback mode.
-            if (!serverConnectedRef.current) {
-              onRosterSyncRef.current(snapshots, corpses, deltas);
-            }
-          },
-        });
-
-        if (sim.foods.length !== lastFoodCount) {
-          lastFoodCount = sim.foods.length;
-          onFoodCountRef.current?.(lastFoodCount);
-        }
-
-        const shift = currentPersisted.settings.burnInShiftEnabled
-          ? {
-              x: Math.sin(sim.time * 0.026) * 8,
-              y: Math.cos(sim.time * 0.019) * 5,
-            }
-          : { x: 0, y: 0 };
-
-        shiftNotifyAcc += dt;
-        if (shiftNotifyAcc > 1.5 && onPixelShiftRef.current) {
-          shiftNotifyAcc = 0;
-          onPixelShiftRef.current({ x: Math.round(shift.x * 0.4), y: Math.round(shift.y * 0.4) });
-        }
-
-        renderAquarium(ctx, sim, currentPersisted, sprites, shift);
       }
 
       rafId = requestAnimationFrame(frame);
@@ -368,6 +379,11 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       clearLongPressTimer();
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      spritesRef.current?.dispose();
+      spritesRef.current = null;
+      simRef.current = null;
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, [audioEngine]);
 

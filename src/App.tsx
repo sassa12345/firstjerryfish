@@ -5,6 +5,7 @@ import {
   reportEatToServer,
   requestAdoptOnServer,
   requestKillOnServer,
+  requestPredatorEatOnServer,
   requestRemoveCorpseOnServer,
   requestSharkEatOnServer,
   resetTankOnServer,
@@ -34,9 +35,34 @@ interface WakeLockSentinelLike {
   addEventListener?: (type: string, listener: () => void) => void;
 }
 
+const SESSION_RESTORE_KEY = 'abyssal_session_restore_v1';
+
+interface SessionRestoreState {
+  hudVisible?: boolean;
+  focusedJellyfishId?: number | null;
+  panMode?: boolean;
+}
+
+function readAndClearSessionRestore(): SessionRestoreState {
+  try {
+    const raw = sessionStorage.getItem(SESSION_RESTORE_KEY);
+    if (!raw) return {};
+    sessionStorage.removeItem(SESSION_RESTORE_KEY);
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as SessionRestoreState) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
+  const initialSessionRef = useRef<SessionRestoreState | null>(null);
+  if (initialSessionRef.current === null) {
+    initialSessionRef.current = readAndClearSessionRestore();
+  }
+
   const [persisted, setPersisted] = useState<PersistedState>(() => loadLocalCacheState());
-  const [hudVisible, setHudVisible] = useState(false);
+  const [hudVisible, setHudVisible] = useState(() => Boolean(initialSessionRef.current?.hudVisible));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [feedSignal, setFeedSignal] = useState(0);
   const [feedTargetSignal, setFeedTargetSignal] = useState({ id: 0, seq: 0 });
@@ -47,11 +73,15 @@ export default function App() {
   const [pendingKillJellyfish, setPendingKillJellyfish] =
     useState<PersistedJellyfishSnapshot | null>(null);
   const [inspectedJellyfishId, setInspectedJellyfishId] = useState<number | null>(null);
-  const [focusedJellyfishId, setFocusedJellyfishId] = useState<number | null>(null);
+  const [focusedJellyfishId, setFocusedJellyfishId] = useState<number | null>(() =>
+    typeof initialSessionRef.current?.focusedJellyfishId === 'number'
+      ? initialSessionRef.current.focusedJellyfishId
+      : null
+  );
   const [activeFoodCount, setActiveFoodCount] = useState(0);
   const [zoom, setZoom] = useState(1.0);
   const [zoomSignal, setZoomSignal] = useState({ target: 1.0, seq: 0 });
-  const [panMode, setPanMode] = useState(false);
+  const [panMode, setPanMode] = useState(() => Boolean(initialSessionRef.current?.panMode));
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudShift, setHudShift] = useState({ x: 0, y: 0 });
   const [resetKey, setResetKey] = useState(0);
@@ -69,6 +99,21 @@ export default function App() {
 
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const soundEnabledRef = useRef(persisted.settings.soundEnabled);
+  const persistedLatestRef = useRef(persisted);
+  persistedLatestRef.current = persisted;
+  const uiInteractionBusyRef = useRef(false);
+  uiInteractionBusyRef.current =
+    drawerOpen || pendingKillJellyfish !== null || pendingCorpseRemoval !== null;
+  const sessionViewRef = useRef<SessionRestoreState>({
+    hudVisible,
+    focusedJellyfishId,
+    panMode,
+  });
+  sessionViewRef.current = {
+    hudVisible,
+    focusedJellyfishId,
+    panMode,
+  };
 
   const applyServerState = useCallback((next: PersistedState) => {
     setPersisted((prev) => ({
@@ -232,6 +277,83 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  // Force-flush local cache cleanly when backgrounding/unloading
+  useEffect(() => {
+    const flushNow = () => saveLocalCacheState(persistedLatestRef.current, true);
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', flushNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', flushNow);
+    };
+  }, []);
+
+  const performCleanRestart = useCallback(async () => {
+    saveLocalCacheState(persistedLatestRef.current, true);
+    try {
+      sessionStorage.setItem(SESSION_RESTORE_KEY, JSON.stringify(sessionViewRef.current));
+    } catch {
+      // ignore storage quota
+    }
+
+    // Verify server/network reachability before full reload so offline tablets never hit a blank error screen
+    let canReload = false;
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 3000);
+      const res = await fetch('/api/health', { cache: 'no-store', signal: controller.signal });
+      window.clearTimeout(timeoutId);
+      canReload = res.ok;
+    } catch {
+      canReload = false;
+    }
+
+    if (canReload) {
+      window.location.reload();
+      return;
+    }
+
+    // Offline fallback: remount canvas + purge GPU sprite cache without leaving the app
+    setDrawerOpen(false);
+    setResetKey((k) => k + 1);
+  }, []);
+
+  // Periodic automatic clean restart (default every 15 min) for 24/7 always-on stability
+  const autoReloadMinutes = persisted.settings.autoReloadMinutes;
+  useEffect(() => {
+    if (autoReloadMinutes <= 0) return;
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    const intervalMs = autoReloadMinutes * 60_000;
+
+    const schedule = (delayMs: number) => {
+      if (cancelled) return;
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        if (uiInteractionBusyRef.current) {
+          schedule(30_000);
+          return;
+        }
+        void performCleanRestart().finally(() => {
+          // Reschedule if offline fallback remounted in-place instead of reloading
+          if (!cancelled) {
+            schedule(intervalMs);
+          }
+        });
+      }, delayMs);
+    };
+
+    schedule(intervalMs);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [autoReloadMinutes, performCleanRestart]);
+
   const handleRosterSync = useCallback(
     (
       snapshots: PersistedJellyfishSnapshot[],
@@ -280,6 +402,17 @@ export default function App() {
     (jellyfishId: number) => {
       if (serverSyncState === 'live') {
         void requestSharkEatOnServer(jellyfishId).then((updated) => {
+          if (updated) applyServerState(updated);
+        });
+      }
+    },
+    [serverSyncState, applyServerState]
+  );
+
+  const handleTurtleAteJellyfish = useCallback(
+    (jellyfishId: number) => {
+      if (serverSyncState === 'live') {
+        void requestPredatorEatOnServer(jellyfishId).then((updated) => {
           if (updated) applyServerState(updated);
         });
       }
@@ -344,7 +477,7 @@ export default function App() {
           ...prev,
           settings: { ...prev.settings, ...patch },
         };
-        saveLocalCacheState(next);
+        saveLocalCacheState(next, true);
         return next;
       });
       if (serverSyncState === 'live') {
@@ -476,6 +609,7 @@ export default function App() {
         onJellyfishAte={handleJellyfishAte}
         onJellyfishStressDeath={handleJellyfishStressDeath}
         onSharkAteJellyfish={handleSharkAteJellyfish}
+        onTurtleAteJellyfish={handleTurtleAteJellyfish}
         onSelectCorpse={(corpse) => setPendingCorpseRemoval(corpse)}
         onInspectJellyfish={setInspectedJellyfishId}
         onFocusJellyfish={setFocusedJellyfishId}
@@ -519,6 +653,7 @@ export default function App() {
         onFocusJellyfish={setFocusedJellyfishId}
         onImportState={handleImportState}
         onResetTank={handleResetTank}
+        onTriggerRestart={() => void performCleanRestart()}
         onRequestRemoveCorpse={(corpse) => setPendingCorpseRemoval(corpse)}
         onConfirmRemoveCorpse={handleConfirmRemoveCorpse}
         onCancelRemoveCorpse={() => setPendingCorpseRemoval(null)}

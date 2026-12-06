@@ -46,6 +46,10 @@ export const MAX_ACTIVE_FOOD = 18;
 const MAX_JELLYFISH = 18;
 const PALETTES: CreaturePaletteId[] = ['cyan', 'mint', 'lavender', 'gold'];
 
+function rollNextTurtleDelaySeconds(): number {
+  return Math.max(600, Math.min(28800, -Math.log(Math.max(0.03, Math.random())) * 8640));
+}
+
 function normalizeAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -525,6 +529,7 @@ export function createInitialSimulation(
     phantomDrifters: createPhantomDrifters(worldWidth, seabedY, expansion),
     rareVisitor: null,
     rareVisitorTimer: 8 + Math.random() * 7,
+    turtleTimer: Math.random() < 0.35 ? 16 + Math.random() * 24 : rollNextTurtleDelaySeconds(),
     sharkCooldownTimer: 120 + Math.random() * 80,
     fishingEvent: null,
     fishingTimer: 14 + Math.random() * 10,
@@ -1155,6 +1160,7 @@ export interface SimulationCallbacks {
   onJellyfishAte?: (events: { jellyfishId: number; nutrition: number }[]) => void;
   onJellyfishStressDeath?: (jellyfishId: number) => void;
   onSharkAteJellyfish?: (jellyfishId: number) => void;
+  onTurtleAteJellyfish?: (jellyfishId: number) => void;
   onRosterChanged: (
     snapshots: PersistedJellyfishSnapshot[],
     corpses: PersistedCorpseSnapshot[],
@@ -2687,6 +2693,15 @@ function spawnRareVisitor(state: TankSimulationState, kind: RareVisitorKind): Ra
         : state.seabedY * 0.34;
     y = Math.max(44, Math.min(state.seabedY * 0.6, avgSardineY + (Math.random() - 0.5) * 40));
     speed = 42 + Math.random() * 10;
+  } else if (kind === 'turtle') {
+    y = state.seabedY * (0.28 + Math.random() * 0.36);
+    speed = 14 + Math.random() * 3.5;
+    // ~1% chance per visit across ~10 visits/day => ~once every 10 days (equal odds including favorite)
+    const willHunt = state.jellyfish.length > 0 && Math.random() < 0.01;
+    if (willHunt) {
+      const chosen = state.jellyfish[Math.floor(Math.random() * state.jellyfish.length)];
+      targetJellyId = chosen.id;
+    }
   } else {
     y = state.seabedY * (0.28 + Math.random() * 0.36);
     speed = 36;
@@ -2722,8 +2737,15 @@ function stepRareVisitor(
 ): { diedDelta: number } {
   let diedDelta = 0;
   state.sharkCooldownTimer = Math.max(0, state.sharkCooldownTimer - dt);
+  state.turtleTimer = Math.max(0, state.turtleTimer - dt);
 
   if (!state.rareVisitor) {
+    if (state.turtleTimer <= 0) {
+      state.rareVisitor = spawnRareVisitor(state, 'turtle');
+      state.turtleTimer = rollNextTurtleDelaySeconds();
+      return { diedDelta };
+    }
+
     state.rareVisitorTimer -= dt;
     if (state.rareVisitorTimer <= 0) {
       let chosenKind: RareVisitorKind;
@@ -2748,6 +2770,8 @@ function stepRareVisitor(
       ? 9.5
       : v.kind === 'shark'
       ? 6.4
+      : v.kind === 'turtle'
+      ? 2.5
       : v.kind === 'ray'
       ? 2.6
       : v.kind === 'sunfish'
@@ -2787,6 +2811,41 @@ function stepRareVisitor(
       v.angle = lerpAngle(v.angle, exitAngle, Math.min(1, 1.4 * dt));
       v.vx = Math.cos(v.angle) * 38;
       v.vy = Math.sin(v.angle) * 20;
+    }
+  } else if (v.kind === 'turtle') {
+    if (!v.hasEaten && v.targetJellyId !== null) {
+      const targetIdx = state.jellyfish.findIndex((j) => j.id === v.targetJellyId);
+      if (targetIdx !== -1) {
+        const victim = state.jellyfish[targetIdx];
+        const dx = victim.x - v.x;
+        const dy = victim.y - v.y;
+        const dist = Math.hypot(dx, dy);
+        const targetAngle = Math.atan2(dy, dx);
+        v.angle = lerpAngle(v.angle, targetAngle, Math.min(1, 1.8 * dt));
+        v.facing = Math.cos(v.angle) >= 0 ? 1 : -1;
+        const huntSpeed = dist < 120 ? 30 : 22;
+        v.vx = Math.cos(v.angle) * huntSpeed;
+        v.vy = Math.sin(v.angle) * huntSpeed;
+
+        if (dist < 24) {
+          v.hasEaten = true;
+          v.targetJellyId = null;
+          spawnEatBurst(state, victim.x, victim.y, '#78e3b8', 'rgba(120, 227, 184, 0.78)', 7);
+          spawnDeathMotes(state, victim.x, victim.y);
+          state.jellyfish.splice(targetIdx, 1);
+          diedDelta += 1;
+          callbacks.onTurtleAteJellyfish?.(victim.id);
+        }
+      } else {
+        v.hasEaten = true;
+        v.targetJellyId = null;
+      }
+    } else {
+      const vertWave = Math.sin(state.time * 0.4 + v.lurePhase) * 2.6;
+      const exitAngle = Math.atan2(vertWave, v.facing * v.speed);
+      v.angle = lerpAngle(v.angle, exitAngle, Math.min(1, 1.4 * dt));
+      v.vx = Math.cos(v.angle) * v.speed;
+      v.vy = Math.sin(v.angle) * v.speed;
     }
   } else if (v.kind === 'tuna') {
     // Sleek pelagic tuna cruises briskly and lightly curves toward sardine school

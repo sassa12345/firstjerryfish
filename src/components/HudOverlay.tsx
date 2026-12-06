@@ -31,6 +31,7 @@ import {
 } from '../aquarium/themes';
 import {
   AquariumSettings,
+  AutoReloadMinutes,
   CreaturePaletteId,
   DeathCause,
   PersistedCorpseSnapshot,
@@ -38,6 +39,7 @@ import {
   PersistedState,
   TankExpansion,
   TimeMode,
+  WaterTempStatus,
 } from '../aquarium/types';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -76,6 +78,7 @@ interface HudOverlayProps {
   onFocusJellyfish: (jellyfishId: number | null) => void;
   onImportState: (next: PersistedState) => void;
   onResetTank: () => void;
+  onTriggerRestart: () => void;
   onRequestRemoveCorpse: (corpse: PersistedCorpseSnapshot) => void;
   onConfirmRemoveCorpse: (corpseId: number) => void;
   onCancelRemoveCorpse: () => void;
@@ -101,11 +104,33 @@ const EXPANSION_OPTIONS: { value: TankExpansion; label: string }[] = [
 
 const PALETTE_OPTIONS: CreaturePaletteId[] = ['cyan', 'mint', 'lavender', 'gold'];
 
+const AUTO_RELOAD_OPTIONS: { value: AutoReloadMinutes; label: string }[] = [
+  { value: 15, label: '15分' },
+  { value: 30, label: '30分' },
+  { value: 60, label: '60分' },
+  { value: 0, label: 'オフ' },
+];
+
 function formatDeathCause(cause: DeathCause): string {
   if (cause === 'lifespan') return '寿命';
   if (cause === 'culled') return '見送り';
   if (cause === 'stress') return '過負荷';
+  if (cause === 'temperature') return '不適水温';
   return '飢餓';
+}
+
+function formatTempStatus(status: WaterTempStatus): {
+  label: string;
+  glyph: string;
+  textClass: string;
+} {
+  if (status === 'cold') {
+    return { label: '低温注意', glyph: '▲', textClass: 'text-sky-300' };
+  }
+  if (status === 'warm') {
+    return { label: '高温注意', glyph: '▲', textClass: 'text-amber-300' };
+  }
+  return { label: '適温', glyph: '●', textClass: 'text-[#64f5c8]' };
 }
 
 function getFullnessStatus(fullness: number): {
@@ -156,6 +181,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onFocusJellyfish,
   onImportState,
   onResetTank,
+  onTriggerRestart,
   onRequestRemoveCorpse,
   onConfirmRemoveCorpse,
   onCancelRemoveCorpse,
@@ -176,6 +202,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   const resolvedPeriod = resolveTimePeriod(persisted.settings.timeMode);
   const periodLabel = TIME_THEMES[resolvedPeriod].labelJa;
+  const env = persisted.environment;
+  const tempInfo = formatTempStatus(env.waterTempStatus);
   const zoomPct = Math.round(zoom * 100);
   const isFoodFull = activeFoodCount >= MAX_ACTIVE_FOOD;
   const topLeftCardOpen =
@@ -265,22 +293,53 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   ·
                 </span>
                 <span>{periodLabel}</span>
+                <span aria-hidden="true" className="text-[#7da3c2]/60">
+                  ·
+                </span>
+                <span className="font-mono-aa tabular-nums text-[#b5d7ef]">
+                  水温 {env.waterTempC.toFixed(1)}°C
+                </span>
+                <span className={`text-[11px] font-medium ${tempInfo.textClass}`}>
+                  {tempInfo.glyph} {tempInfo.label}
+                </span>
               </div>
+
+              {env.waterTempStatus !== 'optimal' && (
+                <p className={`text-[11px] font-mono-aa tabular-nums ${tempInfo.textClass}`}>
+                  ▲ 不適水温（{env.waterTempC.toFixed(1)}°C）— クラゲに負担がかかっています
+                </p>
+              )}
             </div>
           ) : (
-            <div
-              className={`flex items-center gap-3 text-xs text-[#a5c5df] ${
-                hudVisible || drawerOpen ? 'pointer-events-auto' : 'pointer-events-none'
-              }`}
-            >
-              <span>水槽にクラゲがいません</span>
-              <button
-                type="button"
-                onClick={onAdoptJellyfish}
-                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#0b233b]/85 border border-[#38f2ff]/30 text-[#7ff6ff] hover:bg-[#103052] transition-colors"
+            <div className="space-y-1.5">
+              <div
+                className={`flex items-center gap-3 text-xs text-[#a5c5df] ${
+                  hudVisible || drawerOpen ? 'pointer-events-auto' : 'pointer-events-none'
+                }`}
               >
-                + 新しいクラゲをお迎え
-              </button>
+                <span>水槽にクラゲがいません</span>
+                <span aria-hidden="true" className="text-[#7da3c2]/60">
+                  ·
+                </span>
+                <span className="font-mono-aa tabular-nums text-[#b5d7ef]">
+                  水温 {env.waterTempC.toFixed(1)}°C
+                </span>
+                <span className={`text-[11px] font-medium ${tempInfo.textClass}`}>
+                  {tempInfo.glyph} {tempInfo.label}
+                </span>
+                <button
+                  type="button"
+                  onClick={onAdoptJellyfish}
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#0b233b]/85 border border-[#38f2ff]/30 text-[#7ff6ff] hover:bg-[#103052] transition-colors"
+                >
+                  + 新しいクラゲをお迎え
+                </button>
+              </div>
+              {env.waterTempStatus !== 'optimal' && (
+                <p className={`text-[11px] font-mono-aa tabular-nums ${tempInfo.textClass}`}>
+                  ▲ 不適水温（{env.waterTempC.toFixed(1)}°C）— クラゲに負担がかかっています
+                </p>
+              )}
             </div>
           )}
 
@@ -619,8 +678,35 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto drawer-scroll px-6 py-5 space-y-6">
+              {/* Daily Water Temperature & Environment */}
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-medium text-[#8ab0ce]">本日の水温・水質環境</h3>
+                  <span className={`text-xs font-medium ${tempInfo.textClass}`}>
+                    {tempInfo.glyph} {tempInfo.label}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between px-3.5 py-2.5 rounded-lg bg-[#071424] border border-white/8">
+                  <span className="text-xs text-[#8ab0ce] font-mono-aa tabular-nums">
+                    現在の水温（{env.dayKey}）
+                  </span>
+                  <span className="font-mono-aa text-base font-medium tabular-nums text-[#eef8ff]">
+                    {env.waterTempC.toFixed(1)}°C
+                  </span>
+                </div>
+                {env.waterTempStatus !== 'optimal' && (
+                  <p className={`text-xs leading-relaxed ${tempInfo.textClass}`}>
+                    {env.waterTempStatus === 'cold' ? '低温' : '高温'}
+                    の日です。まれに体調を崩す個体が現れることがあります。
+                  </p>
+                )}
+                <p className="text-xs text-[#6f93b0] leading-relaxed">
+                  水温は日ごとに確率で変化し、約15%の確率で不適水温になります。外洋からはウミガメなどの来訪者も時折泳いできます。
+                </p>
+              </section>
+
               {/* Tank Expansion & Zoom */}
-              <section className="space-y-3">
+              <section className="space-y-3 pt-2 border-t border-white/8">
                 <h3 className="text-xs font-medium text-[#8ab0ce]">水槽の広さ</h3>
                 <div className="grid grid-cols-2 gap-2">
                   {EXPANSION_OPTIONS.map((opt) => {
@@ -897,6 +983,41 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     className="w-5 h-5 accent-[#38f2ff] rounded cursor-pointer"
                   />
                 </label>
+
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm text-[#dcecf8]">定期自動リフレッシュ</span>
+                    <button
+                      type="button"
+                      onClick={onTriggerRestart}
+                      className="text-[11px] text-[#7ff6ff] hover:text-white transition-colors whitespace-nowrap"
+                    >
+                      今すぐ再読み込み
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#071424] border border-white/8">
+                    {AUTO_RELOAD_OPTIONS.map((opt) => {
+                      const active = persisted.settings.autoReloadMinutes === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => onUpdateSettings({ autoReloadMinutes: opt.value })}
+                          className={`min-h-[38px] px-1.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-[#12304f] text-[#eef8ff]'
+                              : 'text-[#84a8c7] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-[#7397b5] leading-relaxed">
+                    長時間放置によるブラウザ落ちを防ぐため、設定間隔ごとにメモリを解放して自動で再読み込みします（操作中は自動延期）。
+                  </p>
+                </div>
               </section>
 
               <PWAInstallButton variant="drawer" />

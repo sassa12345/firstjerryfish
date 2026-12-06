@@ -1,12 +1,15 @@
 import type {
+  AutoReloadMinutes,
   CreaturePaletteId,
   DeathCause,
   GrowthStage,
   PersistedCorpseSnapshot,
   PersistedJellyfishSnapshot,
   PersistedState,
+  TankEnvironmentState,
   TankExpansion,
   TimeMode,
+  WaterTempStatus,
 } from './types';
 
 export const CURRENT_STATE_VERSION = 4;
@@ -103,6 +106,62 @@ export function createDefaultRoster(
   ];
 }
 
+export function getLocalDayKey(timestampMs: number): string {
+  const d = new Date(timestampMs);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function getNextLocalMidnightMs(timestampMs: number): number {
+  const d = new Date(timestampMs);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+}
+
+export function rollDailyEnvironment(
+  dayKey: string,
+  windowStartMs: number,
+  windowEndMs?: number
+): TankEnvironmentState {
+  const safeEndMs = Math.max(windowStartMs + 60_000, windowEndMs ?? getNextLocalMidnightMs(windowStartMs));
+  const isAbnormal = Math.random() < 0.15;
+
+  if (!isAbnormal) {
+    return {
+      waterTempC: Math.round((17.5 + Math.random() * 5.0) * 10) / 10,
+      waterTempStatus: 'optimal',
+      dayKey,
+      pendingTempDeathTimes: [],
+    };
+  }
+
+  const isCold = Math.random() < 0.5;
+  const waterTempC = isCold
+    ? Math.round((11.5 + Math.random() * 2.9) * 10) / 10
+    : Math.round((25.8 + Math.random() * 3.0) * 10) / 10;
+
+  // On unsuitable water temperature days: 75% -> 0 deaths, 25% -> 1..3 deaths
+  const roll = Math.random();
+  let deathCount = 0;
+  if (roll >= 0.97) deathCount = 3;
+  else if (roll >= 0.89) deathCount = 2;
+  else if (roll >= 0.75) deathCount = 1;
+
+  const spanMs = Math.max(30_000, safeEndMs - windowStartMs - 10_000);
+  const pendingTempDeathTimes = Array.from(
+    { length: deathCount },
+    () => Math.round(windowStartMs + 5_000 + Math.random() * spanMs)
+  ).sort((a, b) => a - b);
+
+  return {
+    waterTempC,
+    waterTempStatus: isCold ? 'cold' : 'warm',
+    dayKey,
+    pendingTempDeathTimes,
+  };
+}
+
 export function createDefaultState(): PersistedState {
   const now = Date.now();
   return {
@@ -114,12 +173,14 @@ export function createDefaultState(): PersistedState {
     totalDiedCount: 0,
     jellyfish: createDefaultRoster('cyan'),
     corpses: [],
+    environment: rollDailyEnvironment(getLocalDayKey(now), now),
     settings: {
       timeMode: 'auto',
       palette: 'cyan',
       soundEnabled: false,
       wakeLockEnabled: true,
       burnInShiftEnabled: true,
+      autoReloadMinutes: 15,
       tankExpansion: 1,
     },
   };
@@ -169,7 +230,8 @@ export const HUNGER_PER_SECOND = HUNGER_PER_HOUR / 3600;
 
 export function stepHeadlessEcology(
   state: PersistedState,
-  elapsedSeconds: number
+  elapsedSeconds: number,
+  options: { simulateTurtlePredation?: boolean } = {}
 ): { state: PersistedState; eventOccurred: boolean } {
   const dt = Math.max(0, elapsedSeconds);
   if (dt <= 0.001) {
@@ -177,6 +239,8 @@ export function stepHeadlessEcology(
   }
 
   const now = Date.now();
+  const simStartMs = state.lastSavedAt;
+  const simEndMs = Math.min(now, simStartMs + dt * 1000);
   const dtHours = dt / 3600;
   const dtDays = dt / 86400;
 
@@ -188,6 +252,7 @@ export function stepHeadlessEcology(
   let newlyBorn = 0;
   let stageChanged = false;
   let birthOccurredInStep = false;
+  let envChanged = false;
 
   for (const j of state.jellyfish) {
     const hungerPerHour = HUNGER_PER_HOUR;
@@ -310,10 +375,71 @@ export function stepHeadlessEcology(
     }
   }
 
+  // Daily water temperature rolls & scheduled temperature-shock deaths (0-3, 75% zero-casualty)
+  let nextEnv: TankEnvironmentState = {
+    ...state.environment,
+    pendingTempDeathTimes: [...state.environment.pendingTempDeathTimes],
+  };
+
+  const applyTempDeathAt = (deathAtMs: number) => {
+    if (surviving.length === 0) return;
+    // All jellyfish including favorite share equal probability
+    const victimIdx = Math.floor(Math.random() * surviving.length);
+    const [victim] = surviving.splice(victimIdx, 1);
+    newlyDied += 1;
+    corpses.push(
+      makeCorpseFromJellyfish(victim, 'temperature', simEndMs - deathAtMs > 60_000)
+    );
+  };
+
+  let cursorMs = simStartMs;
+  let daySteps = 0;
+  const endDayKey = getLocalDayKey(simEndMs);
+  while (nextEnv.dayKey !== endDayKey && daySteps < 90) {
+    daySteps += 1;
+    for (const scheduledMs of nextEnv.pendingTempDeathTimes) {
+      if (scheduledMs <= simEndMs) {
+        applyTempDeathAt(scheduledMs);
+      }
+    }
+    const nextMidnight = getNextLocalMidnightMs(cursorMs);
+    cursorMs = Math.min(simEndMs, Math.max(cursorMs + 86400_000, nextMidnight));
+    const rolledDayKey = daySteps >= 90 ? endDayKey : getLocalDayKey(cursorMs);
+    nextEnv = rollDailyEnvironment(rolledDayKey, cursorMs, getNextLocalMidnightMs(cursorMs));
+    envChanged = true;
+  }
+
+  if (nextEnv.pendingTempDeathTimes.length > 0) {
+    const remainingTimes: number[] = [];
+    for (const scheduledMs of nextEnv.pendingTempDeathTimes) {
+      if (scheduledMs <= simEndMs) {
+        applyTempDeathAt(scheduledMs);
+        envChanged = true;
+      } else {
+        remainingTimes.push(scheduledMs);
+      }
+    }
+    nextEnv.pendingTempDeathTimes = remainingTimes;
+  }
+
+  // Headless sea turtle predation parity (~10% chance per day = ~1 once every 10 days)
+  if (options.simulateTurtlePredation && surviving.length > 0) {
+    const predationProb = 1 - Math.pow(0.9, dtDays);
+    if (Math.random() < predationProb) {
+      // Equal probability across all jellyfish including favorite
+      const victimIdx = Math.floor(Math.random() * surviving.length);
+      surviving.splice(victimIdx, 1);
+      newlyDied += 1;
+    }
+  }
+
   const allLiving = [...surviving, ...newborn].slice(0, MAX_JELLYFISH_ROSTER);
+  if (allLiving.length > 0 && !allLiving.some((j) => j.isFavorite)) {
+    allLiving[0] = { ...allLiving[0], isFavorite: true };
+  }
 
   return {
-    eventOccurred: newlyDied > 0 || newlyBorn > 0 || stageChanged,
+    eventOccurred: newlyDied > 0 || newlyBorn > 0 || stageChanged || envChanged,
     state: {
       ...state,
       version: CURRENT_STATE_VERSION,
@@ -322,6 +448,7 @@ export function stepHeadlessEcology(
       totalDiedCount: state.totalDiedCount + newlyDied,
       jellyfish: allLiving,
       corpses: corpses.slice(-MAX_CORPSES_STORED),
+      environment: nextEnv,
     },
   };
 }
@@ -335,7 +462,7 @@ export function applyOfflineTimeDecay(state: PersistedState): PersistedState {
       lastSavedAt: now,
     };
   }
-  const res = stepHeadlessEcology(state, elapsedSeconds);
+  const res = stepHeadlessEcology(state, elapsedSeconds, { simulateTurtlePredation: true });
   return {
     ...res.state,
     lastSavedAt: now,
@@ -345,6 +472,37 @@ export function applyOfflineTimeDecay(state: PersistedState): PersistedState {
 const VALID_TIME_MODES: TimeMode[] = ['auto', 'morning', 'noon', 'dusk', 'night'];
 const VALID_PALETTES: CreaturePaletteId[] = ['cyan', 'mint', 'lavender', 'gold'];
 const VALID_EXPANSIONS: TankExpansion[] = [0.75, 1, 1.6, 2.4];
+const VALID_AUTO_RELOAD_MINUTES: AutoReloadMinutes[] = [0, 15, 30, 60];
+
+const VALID_TEMP_STATUS: WaterTempStatus[] = ['optimal', 'cold', 'warm'];
+
+function sanitizeEnvironment(rawEnv: unknown, fallback: TankEnvironmentState): TankEnvironmentState {
+  if (!rawEnv || typeof rawEnv !== 'object') return fallback;
+  const env = rawEnv as Record<string, unknown>;
+  const status = VALID_TEMP_STATUS.includes(env.waterTempStatus as WaterTempStatus)
+    ? (env.waterTempStatus as WaterTempStatus)
+    : fallback.waterTempStatus;
+  const temp =
+    typeof env.waterTempC === 'number' && Number.isFinite(env.waterTempC)
+      ? Math.max(5, Math.min(35, Math.round(env.waterTempC * 10) / 10))
+      : fallback.waterTempC;
+  const dayKey =
+    typeof env.dayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(env.dayKey)
+      ? env.dayKey
+      : fallback.dayKey;
+  const pendingTempDeathTimes = Array.isArray(env.pendingTempDeathTimes)
+    ? env.pendingTempDeathTimes
+        .filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
+        .slice(0, 3)
+        .sort((a, b) => a - b)
+    : fallback.pendingTempDeathTimes;
+  return {
+    waterTempC: temp,
+    waterTempStatus: status,
+    dayKey,
+    pendingTempDeathTimes,
+  };
+}
 
 export function sanitizePersistedState(input: unknown): PersistedState {
   const def = createDefaultState();
@@ -367,6 +525,12 @@ export function sanitizePersistedState(input: unknown): PersistedState {
   const tankExpansion = VALID_EXPANSIONS.includes(settingsObj.tankExpansion as TankExpansion)
     ? (settingsObj.tankExpansion as TankExpansion)
     : def.settings.tankExpansion;
+
+  const autoReloadMinutes = VALID_AUTO_RELOAD_MINUTES.includes(
+    settingsObj.autoReloadMinutes as AutoReloadMinutes
+  )
+    ? (settingsObj.autoReloadMinutes as AutoReloadMinutes)
+    : def.settings.autoReloadMinutes;
 
   let jellyfish: PersistedJellyfishSnapshot[] = [];
   if (Array.isArray(obj.jellyfish)) {
@@ -445,7 +609,10 @@ export function sanitizePersistedState(input: unknown): PersistedState {
             ? item.stage
             : 1;
         const cause: DeathCause =
-          item.cause === 'lifespan' || item.cause === 'culled' || item.cause === 'stress'
+          item.cause === 'lifespan' ||
+          item.cause === 'culled' ||
+          item.cause === 'stress' ||
+          item.cause === 'temperature'
             ? item.cause
             : 'starvation';
         return {
@@ -503,6 +670,7 @@ export function sanitizePersistedState(input: unknown): PersistedState {
         : 0,
     jellyfish,
     corpses,
+    environment: sanitizeEnvironment(obj.environment, def.environment),
     settings: {
       timeMode,
       palette,
@@ -515,6 +683,7 @@ export function sanitizePersistedState(input: unknown): PersistedState {
         typeof settingsObj.burnInShiftEnabled === 'boolean'
           ? settingsObj.burnInShiftEnabled
           : def.settings.burnInShiftEnabled,
+      autoReloadMinutes,
       tankExpansion,
     },
   };
