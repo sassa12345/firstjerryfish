@@ -1,5 +1,4 @@
 import type {
-  AutoReloadMinutes,
   CreaturePaletteId,
   DeathCause,
   GrowthStage,
@@ -180,7 +179,6 @@ export function createDefaultState(): PersistedState {
       soundEnabled: false,
       wakeLockEnabled: true,
       burnInShiftEnabled: true,
-      autoReloadMinutes: 15,
       tankExpansion: 1,
     },
   };
@@ -472,7 +470,6 @@ export function applyOfflineTimeDecay(state: PersistedState): PersistedState {
 const VALID_TIME_MODES: TimeMode[] = ['auto', 'morning', 'noon', 'dusk', 'night'];
 const VALID_PALETTES: CreaturePaletteId[] = ['cyan', 'mint', 'lavender', 'gold'];
 const VALID_EXPANSIONS: TankExpansion[] = [0.75, 1, 1.6, 2.4];
-const VALID_AUTO_RELOAD_MINUTES: AutoReloadMinutes[] = [0, 15, 30, 60];
 
 const VALID_TEMP_STATUS: WaterTempStatus[] = ['optimal', 'cold', 'warm'];
 
@@ -525,12 +522,6 @@ export function sanitizePersistedState(input: unknown): PersistedState {
   const tankExpansion = VALID_EXPANSIONS.includes(settingsObj.tankExpansion as TankExpansion)
     ? (settingsObj.tankExpansion as TankExpansion)
     : def.settings.tankExpansion;
-
-  const autoReloadMinutes = VALID_AUTO_RELOAD_MINUTES.includes(
-    settingsObj.autoReloadMinutes as AutoReloadMinutes
-  )
-    ? (settingsObj.autoReloadMinutes as AutoReloadMinutes)
-    : def.settings.autoReloadMinutes;
 
   let jellyfish: PersistedJellyfishSnapshot[] = [];
   if (Array.isArray(obj.jellyfish)) {
@@ -683,7 +674,6 @@ export function sanitizePersistedState(input: unknown): PersistedState {
         typeof settingsObj.burnInShiftEnabled === 'boolean'
           ? settingsObj.burnInShiftEnabled
           : def.settings.burnInShiftEnabled,
-      autoReloadMinutes,
       tankExpansion,
     },
   };

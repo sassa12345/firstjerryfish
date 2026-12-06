@@ -31,7 +31,6 @@ import {
 } from '../aquarium/themes';
 import {
   AquariumSettings,
-  AutoReloadMinutes,
   CreaturePaletteId,
   DeathCause,
   PersistedCorpseSnapshot,
@@ -78,7 +77,6 @@ interface HudOverlayProps {
   onFocusJellyfish: (jellyfishId: number | null) => void;
   onImportState: (next: PersistedState) => void;
   onResetTank: () => void;
-  onTriggerRestart: () => void;
   onRequestRemoveCorpse: (corpse: PersistedCorpseSnapshot) => void;
   onConfirmRemoveCorpse: (corpseId: number) => void;
   onCancelRemoveCorpse: () => void;
@@ -103,13 +101,6 @@ const EXPANSION_OPTIONS: { value: TankExpansion; label: string }[] = [
 ];
 
 const PALETTE_OPTIONS: CreaturePaletteId[] = ['cyan', 'mint', 'lavender', 'gold'];
-
-const AUTO_RELOAD_OPTIONS: { value: AutoReloadMinutes; label: string }[] = [
-  { value: 15, label: '15分' },
-  { value: 30, label: '30分' },
-  { value: 60, label: '60分' },
-  { value: 0, label: 'オフ' },
-];
 
 function formatDeathCause(cause: DeathCause): string {
   if (cause === 'lifespan') return '寿命';
@@ -181,7 +172,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onFocusJellyfish,
   onImportState,
   onResetTank,
-  onTriggerRestart,
   onRequestRemoveCorpse,
   onConfirmRemoveCorpse,
   onCancelRemoveCorpse,
@@ -983,41 +973,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     className="w-5 h-5 accent-[#38f2ff] rounded cursor-pointer"
                   />
                 </label>
-
-                <div className="space-y-2 pt-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm text-[#dcecf8]">定期自動リフレッシュ</span>
-                    <button
-                      type="button"
-                      onClick={onTriggerRestart}
-                      className="text-[11px] text-[#7ff6ff] hover:text-white transition-colors whitespace-nowrap"
-                    >
-                      今すぐ再読み込み
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#071424] border border-white/8">
-                    {AUTO_RELOAD_OPTIONS.map((opt) => {
-                      const active = persisted.settings.autoReloadMinutes === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => onUpdateSettings({ autoReloadMinutes: opt.value })}
-                          className={`min-h-[38px] px-1.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                            active
-                              ? 'bg-[#12304f] text-[#eef8ff]'
-                              : 'text-[#84a8c7] hover:text-white'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="text-[11px] text-[#7397b5] leading-relaxed">
-                    長時間放置によるブラウザ落ちを防ぐため、設定間隔ごとにメモリを解放して自動で再読み込みします（操作中は自動延期）。
-                  </p>
-                </div>
               </section>
 
               <PWAInstallButton variant="drawer" />

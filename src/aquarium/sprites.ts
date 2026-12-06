@@ -7,8 +7,6 @@ export interface OffscreenSprite {
 
 const MONO_FONT_FAMILY = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 
-const MAX_GLYPH_CACHE_SIZE = 420;
-
 export class SpriteCache {
   private glyphCache = new Map<string, OffscreenSprite>();
   private bubbleCache = new Map<string, OffscreenSprite>();
@@ -27,18 +25,6 @@ export class SpriteCache {
     const key = `${char}|${color}|${glowColor}|${fontSize}|${glowBlur}`;
     const existing = this.glyphCache.get(key);
     if (existing) return existing;
-
-    if (this.glyphCache.size >= MAX_GLYPH_CACHE_SIZE) {
-      const oldestKey = this.glyphCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        const oldest = this.glyphCache.get(oldestKey);
-        if (oldest) {
-          oldest.canvas.width = 0;
-          oldest.canvas.height = 0;
-        }
-        this.glyphCache.delete(oldestKey);
-      }
-    }
 
     const scaleFactor = 3; // 3x supersampling for razor-sharp high-resolution AA edges
     const padding = Math.ceil(glowBlur * 1.35 + 4);
@@ -90,18 +76,5 @@ export class SpriteCache {
     const sprite = this.getGlyph(glyph, '#a3ebff', 'rgba(110, 228, 255, 0.72)', 12, 6);
     this.bubbleCache.set(glyph, sprite);
     return sprite;
-  }
-
-  dispose(): void {
-    for (const sp of this.glyphCache.values()) {
-      sp.canvas.width = 0;
-      sp.canvas.height = 0;
-    }
-    for (const sp of this.bubbleCache.values()) {
-      sp.canvas.width = 0;
-      sp.canvas.height = 0;
-    }
-    this.glyphCache.clear();
-    this.bubbleCache.clear();
   }
 }

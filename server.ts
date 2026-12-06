@@ -76,7 +76,6 @@ async function startServer(): Promise<void> {
   let lastDiskSaveAt = Date.now();
 
   const broadcastState = () => {
-    if (sseClients.size === 0) return;
     const payload = `data: ${JSON.stringify(liveState)}\n\n`;
     for (const client of sseClients) {
       try {

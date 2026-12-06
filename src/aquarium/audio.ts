@@ -78,10 +78,6 @@ export class AmbientAudioEngine {
 
     osc.connect(gain);
     gain.connect(this.masterGain);
-    osc.onended = () => {
-      osc.disconnect();
-      gain.disconnect();
-    };
     osc.start(now);
     osc.stop(now + 0.12);
   }
@@ -103,10 +99,6 @@ export class AmbientAudioEngine {
 
     osc.connect(gain);
     gain.connect(this.masterGain);
-    osc.onended = () => {
-      osc.disconnect();
-      gain.disconnect();
-    };
     osc.start(now);
     osc.stop(now + 0.3);
   }
