@@ -1,0 +1,8 @@
+{
+  "name": "Abyssal ASCII",
+  "description": "Always-on ambient deep-sea ASCII art aquarium with fluid offscreen sprite physics, interactive feeding, and local care persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
