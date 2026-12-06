@@ -93,6 +93,7 @@ const TIME_MODE_OPTIONS: { id: TimeMode; label: string }[] = [
 ];
 
 const EXPANSION_OPTIONS: { value: TankExpansion; label: string }[] = [
+  { value: 0.75, label: '小さめ (0.75x)' },
   { value: 1, label: '標準 (1.0x)' },
   { value: 1.6, label: '広め (1.6x)' },
   { value: 2.4, label: '大深海 (2.4x)' },
@@ -248,11 +249,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     className={`h-full transition-all duration-300 ${
                       favorite.fullness < 20 ? 'bg-amber-400/85' : 'bg-[#64f5c8]/85'
                     }`}
-                    style={{ width: `${Math.round(favorite.fullness)}%` }}
+                    style={{ width: `${Math.max(0, Math.min(100, favorite.fullness)).toFixed(1)}%` }}
                   />
                 </div>
                 <span className="font-mono-aa tabular-nums text-[#b5d7ef]">
-                  {Math.round(favorite.fullness)}%
+                  {favorite.fullness.toFixed(1)}%
                 </span>
                 <span aria-hidden="true" className="text-[#7da3c2]/60">
                   ·
@@ -410,7 +411,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Tapped Jellyfish Hunger Gauge Card (works even when main HUD is hidden) */}
       {inspectedJellyfish && !drawerOpen && !pendingKillJellyfish && (() => {
-        const fullnessPct = Math.max(0, Math.min(100, Math.round(inspectedJellyfish.fullness)));
+        const fullnessPct = Math.max(0, Math.min(100, inspectedJellyfish.fullness));
         const vitalityPct = Math.max(0, Math.min(100, Math.round(inspectedJellyfish.vitality)));
         const ageDays = Math.floor(inspectedJellyfish.ageSeconds / 86400);
         const maxDays = Math.round(inspectedJellyfish.maxLifespanDays);
@@ -454,15 +455,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <span className="text-[#9dc2de]">空腹ゲージ</span>
                 <div className="flex items-center gap-2 font-mono-aa tabular-nums">
                   <span className={status.textClass}>{status.label}</span>
-                  <span className="text-[#eef8ff] font-medium">{fullnessPct}%</span>
+                  <span className="text-[#eef8ff] font-medium">{fullnessPct.toFixed(1)}%</span>
                 </div>
               </div>
               <div className="w-full h-2 rounded-full bg-[#0d2238] overflow-hidden border border-white/6">
                 <div
                   className={`h-full transition-all duration-300 ${status.barClass}`}
-                  style={{ width: `${fullnessPct}%` }}
+                  style={{ width: `${fullnessPct.toFixed(1)}%` }}
                 />
               </div>
+              <p className="text-[11px] text-[#7397b5]">
+                常時シミュレーション中 · 3日間（72時間）で0%まで減少
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -514,7 +518,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Minimal Focus Camera Control Bar */}
       {focusedJellyfish && !inspectedJellyfish && !drawerOpen && !pendingKillJellyfish && (() => {
-        const fullnessPct = Math.max(0, Math.min(100, Math.round(focusedJellyfish.fullness)));
+        const fullnessPct = Math.max(0, Math.min(100, focusedJellyfish.fullness));
         const status = getFullnessStatus(focusedJellyfish.fullness);
         return (
           <div
@@ -541,11 +545,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <span className="w-12 h-1.5 rounded-full bg-[#0d2238] overflow-hidden shrink-0">
                 <span
                   className={`block h-full ${status.barClass}`}
-                  style={{ width: `${fullnessPct}%` }}
+                  style={{ width: `${fullnessPct.toFixed(1)}%` }}
                 />
               </span>
               <span className="font-mono-aa tabular-nums text-[11px] text-[#9ec4df] shrink-0">
-                {fullnessPct}%
+                {fullnessPct.toFixed(1)}%
               </span>
             </button>
 
@@ -618,7 +622,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               {/* Tank Expansion & Zoom */}
               <section className="space-y-3">
                 <h3 className="text-xs font-medium text-[#8ab0ce]">水槽の広さ</h3>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {EXPANSION_OPTIONS.map((opt) => {
                     const active = persisted.settings.tankExpansion === opt.value;
                     return (
@@ -626,7 +630,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                         key={opt.value}
                         type="button"
                         onClick={() => onUpdateSettings({ tankExpansion: opt.value })}
-                        className={`min-h-[42px] px-2 py-2 rounded-lg text-xs font-medium border transition-colors ${
+                        className={`min-h-[42px] px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
                           active
                             ? 'bg-[#0b223a] border-[#38f2ff]/45 text-white'
                             : 'bg-[#071424] border-white/8 text-[#9bbdd9] hover:border-white/20'
@@ -638,7 +642,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   })}
                 </div>
                 <p className="text-xs text-[#6f93b0] leading-relaxed">
-                  水槽を広げると遊泳エリアが拡大し、拡大・縮小や視点移動で深海を散策できます。
+                  水槽のサイズを切り替えると遊泳エリアや生息バランスが変わります。拡大・縮小や視点移動もできます。
                 </p>
               </section>
 
@@ -729,7 +733,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                             <span className="text-[#7397b5] shrink-0">{roleText}</span>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#88aecb] font-mono-aa tabular-nums">
-                            <span>満腹 {Math.round(j.fullness)}%</span>
+                            <span>満腹 {j.fullness.toFixed(1)}%</span>
                             <span>元気 {Math.round(j.vitality)}%</span>
                             <span>{GROWTH_STAGE_LABELS[j.stage].split(' ')[0]}</span>
                             <span>

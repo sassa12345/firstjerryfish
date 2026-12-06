@@ -6,7 +6,7 @@ export type CreaturePaletteId = 'cyan' | 'mint' | 'lavender' | 'gold';
 
 export type GrowthStage = 0 | 1 | 2 | 3;
 
-export type TankExpansion = 1 | 1.6 | 2.4;
+export type TankExpansion = 0.75 | 1 | 1.6 | 2.4;
 
 export type DeathCause = 'lifespan' | 'starvation' | 'culled' | 'stress';
 
@@ -153,6 +153,7 @@ export interface AmbientFishEntity {
   zDepth: number;
   color: string;
   glowColor: string;
+  isLanternfish?: boolean;
 }
 
 export type ShrimpBehaviorState = 'forage' | 'walk' | 'swim' | 'dart';
@@ -195,7 +196,7 @@ export interface PhantomDrifterEntity {
   preferredDepthRatio: number;
 }
 
-export type RareVisitorKind = 'anglerfish' | 'sunfish' | 'shark' | 'tuna';
+export type RareVisitorKind = 'anglerfish' | 'sunfish' | 'shark' | 'tuna' | 'ray';
 
 export interface RareVisitorEntity {
   id: number;
@@ -296,6 +297,30 @@ export interface TubeWormCluster {
     lean: number;
     plumeGlyph: 'v' | 'Y' | 'w' | '*';
   }[];
+}
+
+export interface GardenEelCluster {
+  id: number;
+  xRatio: number;
+  retractFactor: number;
+  eels: {
+    offsetX: number;
+    heightNodes: number;
+    segmentLen: number;
+    phaseOffset: number;
+    facing: 1 | -1;
+    tint: string;
+  }[];
+}
+
+export interface CoralFan {
+  id: number;
+  xRatio: number;
+  height: number;
+  spread: number;
+  color: string;
+  glowColor: string;
+  phaseOffset: number;
 }
 
 export interface BiolumPlankton {
@@ -421,6 +446,8 @@ export interface TankSimulationState {
   ambientAnemones: AmbientAnemoneEntity[];
   seabedVents: SeabedVent[];
   tubeWorms: TubeWormCluster[];
+  gardenEels: GardenEelCluster[];
+  coralFans: CoralFan[];
   seabedSilt: SeabedSiltParticle[];
   biolumPlankton: BiolumPlankton[];
   currentWisps: DeepCurrentWisp[];

@@ -1,4 +1,5 @@
 import { SEAWEED_TEMPLATES } from './art';
+import { HUNGER_PER_SECOND } from './ecology';
 import { getJellyfishDesign, transformBellPoint } from './softBody';
 import {
   computeGrowthStage,
@@ -13,11 +14,13 @@ import {
   AmbientShrimpEntity,
   BiolumPlankton,
   BubbleEntity,
+  CoralFan,
   CorpseEntity,
   CreaturePaletteId,
   DeathCause,
   DeepCurrentWisp,
   FoodParticle,
+  GardenEelCluster,
   GrowthStage,
   JellyfishEntity,
   PersistedCorpseSnapshot,
@@ -37,7 +40,6 @@ import {
 const BUBBLE_GLYPHS: BubbleEntity['glyph'][] = ['o', 'O', '°', '∘', '◌'];
 const FOOD_GLYPHS: FoodParticle['glyph'][] = ['·', '∘', '✦', '✧', '*'];
 const EAT_GLYPHS = ['✦', '✧', '·', '∘'];
-const OVERFED_GLYPHS = ['~', '≈', '∿'];
 const RIPPLE_GLYPHS = ['~', '≈', '·'];
 
 export const MAX_ACTIVE_FOOD = 18;
@@ -189,19 +191,20 @@ function createAmbientFish(
   seabedY: number,
   expansion: TankExpansion
 ): AmbientFishEntity[] {
-  const count = Math.max(2, Math.round(2 * expansion));
+  const count = Math.max(4, Math.round(4 * expansion));
   const colors = [
     { color: '#6fd7e8', glow: 'rgba(111, 215, 232, 0.55)' },
     { color: '#6fe0ba', glow: 'rgba(111, 224, 186, 0.55)' },
     { color: '#a799eb', glow: 'rgba(167, 153, 235, 0.5)' },
+    { color: '#7db8f0', glow: 'rgba(125, 184, 240, 0.52)' },
   ];
   return Array.from({ length: count }, (_, i) => {
     const dir = i % 2 === 0 ? 0 : Math.PI;
     const c = colors[i % colors.length];
-    const depth = 0.18 + ((i * 0.37) % 0.64);
+    const depth = 0.18 + ((i * 0.29) % 0.64);
     return {
       id: 700 + i,
-      x: worldWidth * (0.12 + ((i * 0.41) % 0.76)),
+      x: worldWidth * (0.1 + ((i * 0.37) % 0.8)),
       y: seabedY * depth,
       vx: Math.cos(dir) * 16,
       vy: 0,
@@ -212,6 +215,7 @@ function createAmbientFish(
       zDepth: 0.66 + (i % 3) * 0.12,
       color: c.color,
       glowColor: c.glow,
+      isLanternfish: i % 2 === 1,
     };
   });
 }
@@ -221,10 +225,10 @@ function createAmbientShrimp(
   seabedY: number,
   expansion: TankExpansion
 ): AmbientShrimpEntity[] {
-  const count = Math.max(2, Math.round(2.4 * expansion));
+  const count = Math.max(3, Math.round(3 * expansion));
   return Array.from({ length: count }, (_, i) => {
     const facing: 1 | -1 = i % 2 === 0 ? 1 : -1;
-    const x = worldWidth * (0.14 + ((i * 0.33) % 0.72));
+    const x = worldWidth * (0.12 + ((i * 0.29) % 0.76));
     return {
       id: 740 + i,
       x,
@@ -284,10 +288,10 @@ function createPhantomDrifters(
   expansion: TankExpansion
 ): PhantomDrifterEntity[] {
   // Keep only delicate pelagic sea angels (no other jellyfish species)
-  const count = expansion > 1.5 ? 2 : 1;
+  const count = expansion < 1 ? 1 : expansion > 1.5 ? 3 : 2;
   return Array.from({ length: count }, (_, i) => {
-    const x = worldWidth * (i === 0 ? 0.28 : 0.72);
-    const depth = 0.34 + i * 0.2;
+    const x = worldWidth * (0.24 + ((i * 0.34) % 0.56));
+    const depth = 0.28 + i * 0.16;
     const y = seabedY * depth;
     const angle = (i % 2 === 0 ? 0.08 : Math.PI - 0.08) + (Math.random() - 0.5) * 0.25;
     return {
@@ -303,7 +307,7 @@ function createPhantomDrifters(
       phase: i * 1.7,
       shimmerOffset: i * 2.1,
       scale: 0.96,
-      zDepth: 0.64 + i * 0.12,
+      zDepth: 0.64 + (i % 2) * 0.12,
       preferredDepthRatio: depth,
     };
   });
@@ -385,6 +389,50 @@ function createTubeWorms(expansion: TankExpansion): TubeWormCluster[] {
       xRatio,
       retractFactor: 0,
       stalks,
+    };
+  });
+}
+
+function createGardenEels(expansion: TankExpansion): GardenEelCluster[] {
+  const count = Math.max(2, Math.round(2 * expansion));
+  const baseRatios = [0.39, 0.64, 0.21, 0.79, 0.51];
+  const tints = ['#b7dbe8', '#c6e8da', '#a8d1e2'];
+  return Array.from({ length: count }, (_, idx) => {
+    const eelCount = 3 + (idx % 2);
+    return {
+      id: 980 + idx,
+      xRatio: baseRatios[idx % baseRatios.length],
+      retractFactor: 0,
+      eels: Array.from({ length: eelCount }, (__, eIdx) => ({
+        offsetX: (eIdx - (eelCount - 1) * 0.5) * 10.5,
+        heightNodes: 4 + ((idx + eIdx) % 3),
+        segmentLen: 4.4,
+        phaseOffset: idx * 1.9 + eIdx * 0.95,
+        facing: (eIdx + idx) % 2 === 0 ? 1 : -1,
+        tint: tints[(idx + eIdx) % tints.length],
+      })),
+    };
+  });
+}
+
+function createCoralFans(expansion: TankExpansion): CoralFan[] {
+  const count = Math.max(2, Math.round(3 * expansion));
+  const ratios = [0.11, 0.44, 0.89, 0.28, 0.68, 0.56, 0.93];
+  const palettes = [
+    { color: '#6972b8', glow: 'rgba(128, 138, 224, 0.35)' },
+    { color: '#9c6fa6', glow: 'rgba(180, 126, 192, 0.35)' },
+    { color: '#4d9c99', glow: 'rgba(92, 186, 182, 0.35)' },
+  ];
+  return Array.from({ length: count }, (_, idx) => {
+    const pal = palettes[idx % palettes.length];
+    return {
+      id: 1020 + idx,
+      xRatio: ratios[idx % ratios.length],
+      height: 22 + (idx % 3) * 7,
+      spread: 15 + (idx % 2) * 5,
+      color: pal.color,
+      glowColor: pal.glow,
+      phaseOffset: idx * 1.4,
     };
   });
 }
@@ -476,14 +524,16 @@ export function createInitialSimulation(
     sardines: createSardines(worldWidth, seabedY, expansion),
     phantomDrifters: createPhantomDrifters(worldWidth, seabedY, expansion),
     rareVisitor: null,
-    rareVisitorTimer: 16 + Math.random() * 14,
+    rareVisitorTimer: 8 + Math.random() * 7,
     sharkCooldownTimer: 120 + Math.random() * 80,
     fishingEvent: null,
-    fishingTimer: 22 + Math.random() * 18,
+    fishingTimer: 14 + Math.random() * 10,
     focusedJellyfishId: null,
     ambientAnemones: createAmbientAnemones(worldWidth, seabedY, expansion),
     seabedVents: createSeabedVents(expansion),
     tubeWorms: createTubeWorms(expansion),
+    gardenEels: createGardenEels(expansion),
+    coralFans: createCoralFans(expansion),
     seabedSilt: [],
     biolumPlankton: [],
     currentWisps: [],
@@ -793,6 +843,8 @@ export function resizeSimulation(
   state.ambientAnemones = createAmbientAnemones(state.worldWidth, state.seabedY, expansion);
   state.seabedVents = createSeabedVents(expansion);
   state.tubeWorms = createTubeWorms(expansion);
+  state.gardenEels = createGardenEels(expansion);
+  state.coralFans = createCoralFans(expansion);
 
   state.cameraX *= rx;
   state.cameraY *= ry;
@@ -870,8 +922,7 @@ export function spawnNewJellyfish(
 
 function registerShrinkIncident(
   state: TankSimulationState,
-  j: JellyfishEntity,
-  reason: 'poke' | 'overfed'
+  j: JellyfishEntity
 ): void {
   if (j.tuckedTimer > 0.2 || state.time - j.lastTuckEpisodeAt < 2.5) {
     return;
@@ -888,27 +939,23 @@ function registerShrinkIncident(
   }
 
   j.tuckedTimer = 6.5;
-  if (reason === 'overfed') {
-    spawnOverfedSymbols(state, j.x, j.y, 3);
-  } else {
-    for (let k = 0; k < 2; k++) {
-      state.reactions.push({
-        id: state.nextId++,
-        x: j.x + (Math.random() - 0.5) * 22,
-        y: j.y + (Math.random() - 0.5) * 16,
-        vx: (Math.random() - 0.5) * 8,
-        vy: -5 - Math.random() * 5,
-        glyph: '~',
-        color: '#7ee8fa',
-        glowColor: 'rgba(86, 224, 255, 0.72)',
-        alpha: 0.75,
-        life: 1.0,
-        maxLife: 1.0,
-        kind: 'ripple',
-        scale: 0.78,
-        wobblePhase: Math.random() * Math.PI * 2,
-      });
-    }
+  for (let k = 0; k < 2; k++) {
+    state.reactions.push({
+      id: state.nextId++,
+      x: j.x + (Math.random() - 0.5) * 22,
+      y: j.y + (Math.random() - 0.5) * 16,
+      vx: (Math.random() - 0.5) * 8,
+      vy: -5 - Math.random() * 5,
+      glyph: '~',
+      color: '#7ee8fa',
+      glowColor: 'rgba(86, 224, 255, 0.72)',
+      alpha: 0.75,
+      life: 1.0,
+      maxLife: 1.0,
+      kind: 'ripple',
+      scale: 0.78,
+      wobblePhase: Math.random() * Math.PI * 2,
+    });
   }
 }
 
@@ -921,7 +968,7 @@ function registerPokeNearJellyfish(state: TankSimulationState, x: number, y: num
         j.pokeHeat += intensity * (1 - dist / 76);
         j.lastPokeAt = state.time;
         if (j.pokeHeat >= 2.2) {
-          registerShrinkIncident(state, j, 'poke');
+          registerShrinkIncident(state, j);
         }
       }
     }
@@ -1001,29 +1048,6 @@ function spawnEatBurst(
       maxLife: 1.2,
       kind: 'eat',
       scale: 0.75 + Math.random() * 0.3,
-      wobblePhase: Math.random() * Math.PI * 2,
-    });
-  }
-}
-
-function spawnOverfedSymbols(state: TankSimulationState, x: number, y: number, count = 2): void {
-  for (let i = 0; i < count; i++) {
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 14 + Math.random() * 14;
-    state.reactions.push({
-      id: state.nextId++,
-      x: x + Math.cos(angle) * dist,
-      y: y + Math.sin(angle) * dist * 0.7,
-      vx: (Math.random() - 0.5) * 6,
-      vy: -(7 + Math.random() * 6),
-      glyph: OVERFED_GLYPHS[Math.floor(Math.random() * OVERFED_GLYPHS.length)],
-      color: '#b99aff',
-      glowColor: 'rgba(185, 154, 255, 0.78)',
-      alpha: 0.85,
-      life: 1.45,
-      maxLife: 1.45,
-      kind: 'overfed',
-      scale: 0.78 + Math.random() * 0.22,
       wobblePhase: Math.random() * Math.PI * 2,
     });
   }
@@ -1364,6 +1388,7 @@ export function stepSimulation(
   stepPhantomDrifters(state, dt);
   stepAmbientAnemones(state, dt);
   stepTubeWorms(state, dt);
+  stepGardenEels(state, dt);
   stepSeabedVents(state, dt);
   stepSeabedSilt(state, dt);
   stepFood(state, dt);
@@ -1413,8 +1438,8 @@ function stepSingleJellyfish(
     }
   }
 
-  // Real-time chill hunger (~2.1%/hour adults, ~2.6%/hour babies) & lifespan (5-90d)
-  const hungerPerSecond = (j.isBaby ? 2.6 : 2.1) / 3600;
+  // Real-time continuous hunger calibrated so 100% -> 0% takes 3 real days (72h)
+  const hungerPerSecond = HUNGER_PER_SECOND;
   j.fullness = Math.max(0, j.fullness - hungerPerSecond * dt);
   if (j.fullness <= 0) {
     j.vitality = Math.max(0, j.vitality - (3.2 / 3600) * dt);
@@ -1446,13 +1471,6 @@ function stepSingleJellyfish(
 
   if (j.tuckedTimer > 0) {
     j.tuckedTimer = Math.max(0, j.tuckedTimer - dt);
-    if (j.fullness >= 96 && j.tuckedTimer > 2.5) {
-      j.overfedEmitAcc += dt;
-      if (j.overfedEmitAcc > 0.75) {
-        j.overfedEmitAcc = 0;
-        spawnOverfedSymbols(state, j.x, j.y, 1);
-      }
-    }
   }
 
   const targetTuck = j.tuckedTimer > 0 ? 1 : 0;
@@ -1540,13 +1558,15 @@ function stepSingleJellyfish(
   j.vy += curr.fy * dt * 0.26;
 
   let nearestFood: FoodParticle | null = null;
-  let nearestDist = j.fullness < 55 ? 210 : 140;
-  for (const f of state.foods) {
-    if (f.settled) continue;
-    const d = Math.hypot(f.x - j.x, f.y - j.y);
-    if (d < nearestDist) {
-      nearestDist = d;
-      nearestFood = f;
+  if (j.fullness < 95) {
+    let nearestDist = j.fullness < 55 ? 210 : 140;
+    for (const f of state.foods) {
+      if (f.settled) continue;
+      const d = Math.hypot(f.x - j.x, f.y - j.y);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestFood = f;
+      }
     }
   }
 
@@ -1680,7 +1700,6 @@ function stepSingleJellyfish(
       spawnEatBurst(state, f.x, f.y, f.color, f.glowColor, 5);
       callbacks.onEatSound(j.isFavorite);
 
-      const alreadyStuffed = j.fullness >= 96;
       j.fullness = Math.min(100, j.fullness + f.nutrition);
       j.vitality = Math.min(100, j.vitality + 8);
       // Gentle feeding nudge (~0.06 days per meal so stage growth still takes ~5 days)
@@ -1693,12 +1712,7 @@ function stepSingleJellyfish(
         }
       }
 
-      if (alreadyStuffed) {
-        registerShrinkIncident(state, j, 'overfed');
-        if (j.tuckCount >= 2) {
-          return { fedCount, ateNutrition, deathCause: 'stress', shouldSpawnBabies: 0 };
-        }
-      } else if (j.fullness >= 75) {
+      if (j.fullness >= 75) {
         j.reproCooldown = Math.max(0, j.reproCooldown - 1800);
       }
     }
@@ -1998,6 +2012,22 @@ function stepTubeWorms(state: TankSimulationState, dt: number): void {
     const disturbed = Math.hypot(curr.fx, curr.fy) > 12;
     const targetRetract = disturbed ? 0.65 : 0;
     const rate = disturbed ? 3.5 : 0.45;
+    cluster.retractFactor += (targetRetract - cluster.retractFactor) * Math.min(1, rate * dt);
+  }
+}
+
+function stepGardenEels(state: TankSimulationState, dt: number): void {
+  for (const cluster of state.gardenEels) {
+    const cx = cluster.xRatio * state.worldWidth;
+    const cy = state.seabedY - 12;
+    const curr = sampleCurrentAt(state, cx, cy);
+    const currentDisturbed = Math.hypot(curr.fx, curr.fy) > 13;
+    const shrimpNear = state.ambientShrimp.some(
+      (s) => (s.state === 'dart' || s.state === 'swim') && Math.abs(s.x - cx) < 28
+    );
+    const disturbed = currentDisturbed || shrimpNear;
+    const targetRetract = disturbed ? 0.88 : 0;
+    const rate = disturbed ? 4.2 : 0.35;
     cluster.retractFactor += (targetRetract - cluster.retractFactor) * Math.min(1, rate * dt);
   }
 }
@@ -2583,7 +2613,7 @@ function stepFishingEvent(
       });
     }
     state.fishingEvent = null;
-    state.fishingTimer = 55 + Math.random() * 65;
+    state.fishingTimer = 38 + Math.random() * 42;
   }
 }
 
@@ -2647,6 +2677,9 @@ function spawnRareVisitor(state: TankSimulationState, kind: RareVisitorKind): Ra
   } else if (kind === 'sunfish') {
     y = state.seabedY * (0.26 + Math.random() * 0.34);
     speed = 10 + Math.random() * 3.5;
+  } else if (kind === 'ray') {
+    y = state.seabedY * (0.38 + Math.random() * 0.3);
+    speed = 16 + Math.random() * 4;
   } else if (kind === 'tuna') {
     const avgSardineY =
       state.sardines.length > 0
@@ -2699,17 +2732,27 @@ function stepRareVisitor(
         state.sharkCooldownTimer = 210 + Math.random() * 140;
       } else {
         const r = Math.random();
-        chosenKind = r < 0.38 ? 'tuna' : r < 0.72 ? 'anglerfish' : 'sunfish';
+        chosenKind = r < 0.38 ? 'tuna' : r < 0.62 ? 'ray' : r < 0.82 ? 'anglerfish' : 'sunfish';
       }
       state.rareVisitor = spawnRareVisitor(state, chosenKind);
-      state.rareVisitorTimer = 42 + Math.random() * 52;
+      state.rareVisitorTimer = 24 + Math.random() * 24;
     }
     return { diedDelta };
   }
 
   const v = state.rareVisitor;
   v.lurePhase += dt * 1.9;
-  v.swimPhase += dt * (v.kind === 'tuna' ? 9.5 : v.kind === 'shark' ? 6.4 : v.kind === 'sunfish' ? 3.2 : 3.8);
+  v.swimPhase +=
+    dt *
+    (v.kind === 'tuna'
+      ? 9.5
+      : v.kind === 'shark'
+      ? 6.4
+      : v.kind === 'ray'
+      ? 2.6
+      : v.kind === 'sunfish'
+      ? 3.2
+      : 3.8);
 
   if (v.kind === 'shark') {
     if (!v.hasEaten && v.targetJellyId !== null) {
@@ -2760,7 +2803,9 @@ function stepRareVisitor(
     v.vy += (desiredVy - v.vy) * Math.min(1, 1.8 * dt);
     v.angle = Math.atan2(v.vy, v.vx);
   } else {
-    const vertWave = Math.sin(state.time * 0.45 + v.lurePhase) * (v.kind === 'sunfish' ? 2.4 : 1.6);
+    const vertWave =
+      Math.sin(state.time * 0.45 + v.lurePhase) *
+      (v.kind === 'ray' ? 3.6 : v.kind === 'sunfish' ? 2.4 : 1.6);
     v.vx = v.facing * v.speed;
     v.vy = vertWave;
     v.angle = Math.atan2(v.vy, v.vx);

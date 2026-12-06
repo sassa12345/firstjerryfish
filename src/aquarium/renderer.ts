@@ -13,8 +13,10 @@ import {
   AmbientAnemoneEntity,
   AmbientFishEntity,
   AmbientShrimpEntity,
+  CoralFan,
   CorpseEntity,
   FishingLineState,
+  GardenEelCluster,
   JellyfishEntity,
   PersistedState,
   PhantomDrifterEntity,
@@ -41,13 +43,20 @@ export function renderAquarium(
   const period = resolveTimePeriod(persisted.settings.timeMode);
   const theme = TIME_THEMES[period];
 
-  // 1. Deep-sea gradient backdrop
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, viewportHeight);
-  bgGrad.addColorStop(0, theme.bgTop);
-  bgGrad.addColorStop(0.55, theme.bgMid);
-  bgGrad.addColorStop(1, theme.bgBottom);
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+  const isFramedView = worldWidth < viewportWidth - 4 || sim.zoom < 0.99;
+
+  // 1. Deep-sea gradient backdrop (outer void obsidian when compact/zoomed-out)
+  if (isFramedView) {
+    ctx.fillStyle = '#01030a';
+    ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+  } else {
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, viewportHeight);
+    bgGrad.addColorStop(0, theme.bgTop);
+    bgGrad.addColorStop(0.55, theme.bgMid);
+    bgGrad.addColorStop(1, theme.bgBottom);
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+  }
 
   // 2. Camera zoom/pan + burn-in shift
   ctx.save();
@@ -55,12 +64,17 @@ export function renderAquarium(
   ctx.scale(sim.zoom, sim.zoom);
   ctx.translate(-sim.cameraX, -sim.cameraY);
 
-  if (sim.zoom < 0.98 || worldWidth > viewportWidth + 10) {
+  if (isFramedView) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(56, 242, 255, 0.08)';
-    ctx.lineWidth = 1 / sim.zoom;
-    ctx.strokeRect(0, 0, worldWidth, worldHeight);
-    ctx.restore();
+    const tankGrad = ctx.createLinearGradient(0, 0, 0, worldHeight);
+    tankGrad.addColorStop(0, theme.bgTop);
+    tankGrad.addColorStop(0.55, theme.bgMid);
+    tankGrad.addColorStop(1, theme.bgBottom);
+    ctx.fillStyle = tankGrad;
+    ctx.fillRect(0, 0, worldWidth, worldHeight);
+    ctx.beginPath();
+    ctx.rect(0, 0, worldWidth, worldHeight);
+    ctx.clip();
   }
 
   // 3. Pelagic light shafts & drifting abyssal bioluminescent mist
@@ -181,6 +195,11 @@ export function renderAquarium(
     ctx.restore();
   }
 
+  // 5d. Delicate deep-sea sea fans (gorgonians)
+  for (const fan of sim.coralFans) {
+    renderCoralFan(ctx, fan, worldWidth, seabedY, time);
+  }
+
   // 6. Swaying AA seaweed
   for (const strand of sim.seaweed) {
     const baseX = strand.xRatio * worldWidth;
@@ -217,6 +236,11 @@ export function renderAquarium(
   // 6b. Deep-sea tube worm clusters near cold-seep vents
   for (const cluster of sim.tubeWorms) {
     renderTubeWormCluster(ctx, sim, cluster, worldWidth, seabedY, time, sprites);
+  }
+
+  // 6c. Swaying garden eel colonies peeking from sandy burrows
+  for (const cluster of sim.gardenEels) {
+    renderGardenEelCluster(ctx, sim, cluster, worldWidth, seabedY, time, sprites);
   }
 
   // 7. Ambient seabed sea anemones (non-breeding)
@@ -334,6 +358,22 @@ export function renderAquarium(
   }
   ctx.restore();
 
+  if (isFramedView) {
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle =
+      worldWidth < viewportWidth - 4 ? 'rgba(86, 218, 255, 0.22)' : 'rgba(56, 242, 255, 0.12)';
+    ctx.lineWidth = 1 / sim.zoom;
+    ctx.strokeRect(0, 0, worldWidth, worldHeight);
+    ctx.restore();
+  } else if (worldWidth > viewportWidth + 10) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56, 242, 255, 0.08)';
+    ctx.lineWidth = 1 / sim.zoom;
+    ctx.strokeRect(0, 0, worldWidth, worldHeight);
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
@@ -449,6 +489,102 @@ function renderTubeWormCluster(
   }
 }
 
+function renderCoralFan(
+  ctx: CanvasRenderingContext2D,
+  fan: CoralFan,
+  worldWidth: number,
+  seabedY: number,
+  time: number
+): void {
+  const bx = fan.xRatio * worldWidth;
+  const by = seabedY + 2;
+  const sway = Math.sin(time * 0.55 + fan.phaseOffset) * 2.6;
+
+  ctx.save();
+  ctx.strokeStyle = fan.color;
+  ctx.shadowColor = fan.glowColor;
+  ctx.shadowBlur = 6;
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = 0.44;
+
+  const branches = [-0.85, -0.45, 0, 0.45, 0.85];
+  for (let i = 0; i < branches.length; i++) {
+    const b = branches[i];
+    const tipX = bx + b * fan.spread + sway * (0.7 + Math.abs(b) * 0.3);
+    const tipY = by - fan.height * (1 - Math.abs(b) * 0.22);
+    const midX = bx + b * fan.spread * 0.48 + sway * 0.4;
+    const midY = by - fan.height * 0.5;
+    ctx.lineWidth = 1.05;
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.quadraticCurveTo(midX, midY, tipX, tipY);
+    ctx.stroke();
+
+    // Fine lacy cross-twigs
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(midX, midY);
+    ctx.lineTo(midX + b * 4.5 + sway * 0.3, midY - 5);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function renderGardenEelCluster(
+  ctx: CanvasRenderingContext2D,
+  sim: TankSimulationState,
+  cluster: GardenEelCluster,
+  worldWidth: number,
+  seabedY: number,
+  time: number,
+  sprites: SpriteCache
+): void {
+  const baseX = cluster.xRatio * worldWidth;
+  const emerge = Math.max(0.14, 1 - cluster.retractFactor * 0.86);
+
+  for (const eel of cluster.eels) {
+    const rootX = baseX + eel.offsetX;
+    const curr = sampleCurrentAt(sim, rootX, seabedY - 12);
+
+    // Tiny sandy burrow rim on seafloor
+    ctx.save();
+    ctx.font = `400 7px ${MONO_FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#4f7a96';
+    ctx.globalAlpha = 0.45;
+    ctx.fillText('._.', rootX, seabedY + 3);
+    ctx.restore();
+
+    const visibleNodes = Math.max(1, Math.round(eel.heightNodes * emerge));
+    for (let k = 1; k <= visibleNodes; k++) {
+      const t = k / Math.max(1, eel.heightNodes);
+      const sway =
+        (Math.sin(time * 1.15 + eel.phaseOffset + t * 1.8) * 3.1 + curr.fx * 0.08) *
+        t *
+        emerge;
+      const x = rootX + sway + eel.facing * t * 1.6;
+      const y = seabedY + 2 - k * eel.segmentLen * emerge;
+      const isHead = k === visibleNodes;
+      const char = isHead ? '°' : sway > 0.6 ? ')' : sway < -0.6 ? '(' : '|';
+      const color = isHead ? '#e8f9ff' : eel.tint;
+      const glow = isHead ? 'rgba(182, 240, 255, 0.55)' : 'rgba(140, 200, 224, 0.28)';
+
+      const glyphSprite = sprites.getGlyph(char, color, glow, 7.2, isHead ? 5.0 : 2.2);
+      ctx.save();
+      ctx.globalAlpha = isHead ? 0.9 : 0.72;
+      ctx.drawImage(
+        glyphSprite.canvas,
+        x - glyphSprite.logicalWidth * 0.5,
+        y - glyphSprite.logicalHeight * 0.5,
+        glyphSprite.logicalWidth,
+        glyphSprite.logicalHeight
+      );
+      ctx.restore();
+    }
+  }
+}
+
 function renderAmbientAnemone(
   ctx: CanvasRenderingContext2D,
   anem: AmbientAnemoneEntity,
@@ -546,6 +682,29 @@ function renderAmbientFish(
       glyphSprite.logicalHeight
     );
     ctx.restore();
+  }
+
+  if (f.isLanternfish) {
+    // Ventral bioluminescent photophore dots along the belly
+    const dots = [4.0, 0.8, -2.6];
+    const pulse = 0.55 + 0.35 * Math.sin(f.swimPhase * 0.6 + f.wanderSeed);
+    for (let dIdx = 0; dIdx < dots.length; dIdx++) {
+      const s = dots[dIdx];
+      const wave = Math.sin(f.swimPhase - (0.5 + dIdx * 0.55)) * (0.4 + dIdx * 0.45);
+      const wx = f.x + fwdX * s * depthScale + perpX * (wave + 3.1 * depthScale);
+      const wy = f.y + fwdY * s * depthScale + perpY * (wave + 3.1 * depthScale);
+      const dotSp = sprites.getGlyph('·', '#a8fbff', 'rgba(110, 245, 255, 0.85)', 6.0, 6.5);
+      ctx.save();
+      ctx.globalAlpha = depthAlpha * pulse;
+      ctx.drawImage(
+        dotSp.canvas,
+        wx - dotSp.logicalWidth * 0.5,
+        wy - dotSp.logicalHeight * 0.5,
+        dotSp.logicalWidth,
+        dotSp.logicalHeight
+      );
+      ctx.restore();
+    }
   }
 }
 
@@ -974,6 +1133,51 @@ function renderRareVisitor(
     ctx.globalAlpha = 0.82;
     for (const c of cells) {
       const sprite = sprites.getGlyph(c.char, c.col, glow, 7.6, 5.0);
+      ctx.drawImage(
+        sprite.canvas,
+        v.x + c.dx - sprite.logicalWidth * 0.5,
+        v.y + c.dy - sprite.logicalHeight * 0.5,
+        sprite.logicalWidth,
+        sprite.logicalHeight
+      );
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (v.kind === 'ray') {
+    const dir = v.facing;
+    const wingCol = '#7eb7d9';
+    const hiCol = '#cfefff';
+    const tailCol = '#6694b5';
+    const glow = 'rgba(126, 183, 217, 0.44)';
+    const flapUpper = Math.sin(v.swimPhase) * 4.2;
+    const flapMid = Math.sin(v.swimPhase - 0.55) * 2.4;
+
+    const cells = [
+      // Gliding cephalic lobes & eye
+      { char: dir === 1 ? '>' : '<', dx: dir * 16, dy: 0.5, col: hiCol, blur: 5.5 },
+      { char: '°', dx: dir * 10.5, dy: -2.0, col: hiCol, blur: 6 },
+      { char: '=', dx: dir * 6, dy: 0, col: wingCol, blur: 4.5 },
+      { char: '=', dx: -dir * 2, dy: 0, col: wingCol, blur: 4.5 },
+      { char: '-', dx: -dir * 9.5, dy: 0.5, col: tailCol, blur: 4 },
+      // Sweeping diamond pectoral wings (upper & lower silhouettes waving smoothly)
+      { char: dir === 1 ? '/' : '\\', dx: dir * 3, dy: -5.5 + flapMid * 0.55, col: wingCol, blur: 4.5 },
+      { char: '~', dx: -dir * 2, dy: -10.5 + flapUpper, col: hiCol, blur: 5.5 },
+      { char: dir === 1 ? '\\' : '/', dx: -dir * 7, dy: -6.2 + flapMid * 0.65, col: wingCol, blur: 4.5 },
+      { char: dir === 1 ? '\\' : '/', dx: dir * 3, dy: 6.2 - flapMid * 0.55, col: wingCol, blur: 4.5 },
+      { char: '~', dx: -dir * 2, dy: 11.0 - flapUpper, col: hiCol, blur: 5.5 },
+      { char: dir === 1 ? '/' : '\\', dx: -dir * 7, dy: 6.8 - flapMid * 0.65, col: wingCol, blur: 4.5 },
+      // Trailing whip tail
+      { char: '~', dx: -dir * 16, dy: 0.8 + Math.sin(v.swimPhase - 1.4) * 1.4, col: tailCol, blur: 3.5 },
+      { char: '-', dx: -dir * 22.5, dy: 1.0 + Math.sin(v.swimPhase - 2.0) * 2.0, col: tailCol, blur: 3 },
+      { char: '·', dx: -dir * 28, dy: 1.2 + Math.sin(v.swimPhase - 2.5) * 2.4, col: hiCol, blur: 3 },
+    ];
+
+    ctx.save();
+    ctx.globalAlpha = 0.84;
+    for (const c of cells) {
+      const sprite = sprites.getGlyph(c.char, c.col, glow, 7.6, c.blur);
       ctx.drawImage(
         sprite.canvas,
         v.x + c.dx - sprite.logicalWidth * 0.5,

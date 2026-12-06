@@ -199,7 +199,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     if (!sim) return;
     focusZoomTargetRef.current = null;
     sim.zoom = Math.max(0.42, Math.min(2.4, zoomSignal.target));
-    if (Math.abs(sim.zoom - 1) < 0.03 && sim.lastExpansionSynced === 1 && sim.focusedJellyfishId === null) {
+    if (Math.abs(sim.zoom - 1) < 0.03 && sim.lastExpansionSynced <= 1 && sim.focusedJellyfishId === null) {
       sim.cameraX = sim.worldWidth * 0.5;
       sim.cameraY = sim.worldHeight * 0.5;
     }

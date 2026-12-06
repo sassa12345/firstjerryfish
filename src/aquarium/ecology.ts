@@ -159,11 +159,14 @@ export function makeCorpseFromJellyfish(
  * and offline catch-up when the server itself restarts after downtime.
  *
  * Calibrated for always-on aquarium pacing:
- * - Fullness drains at ~2.2% per hour (~34h from 75% to 0%)
+ * - Fullness drains linearly to 0% in 3 real days (100% / 72h = ~1.389% per hour)
  * - Starvation drains vitality at ~3.2% per hour (~31h once empty)
  * - Healthy growth advances at 1 real day per day (~5 days per stage)
  * - Mature healthy adults breed 1-2 babies roughly once every 1-3 days across the tank
  */
+export const HUNGER_PER_HOUR = 100 / 72; // 100% -> 0% in 3 days (72 hours)
+export const HUNGER_PER_SECOND = HUNGER_PER_HOUR / 3600;
+
 export function stepHeadlessEcology(
   state: PersistedState,
   elapsedSeconds: number
@@ -187,7 +190,7 @@ export function stepHeadlessEcology(
   let birthOccurredInStep = false;
 
   for (const j of state.jellyfish) {
-    const hungerPerHour = j.isBaby ? 2.6 : 2.1;
+    const hungerPerHour = HUNGER_PER_HOUR;
     const fullnessLoss = dtHours * hungerPerHour;
     const nextFullness = Math.max(0, j.fullness - fullnessLoss);
 
@@ -326,7 +329,7 @@ export function stepHeadlessEcology(
 export function applyOfflineTimeDecay(state: PersistedState): PersistedState {
   const now = Date.now();
   const elapsedSeconds = Math.max(0, (now - state.lastSavedAt) / 1000);
-  if (elapsedSeconds <= 18) {
+  if (elapsedSeconds <= 0.5) {
     return {
       ...state,
       lastSavedAt: now,
@@ -341,7 +344,7 @@ export function applyOfflineTimeDecay(state: PersistedState): PersistedState {
 
 const VALID_TIME_MODES: TimeMode[] = ['auto', 'morning', 'noon', 'dusk', 'night'];
 const VALID_PALETTES: CreaturePaletteId[] = ['cyan', 'mint', 'lavender', 'gold'];
-const VALID_EXPANSIONS: TankExpansion[] = [1, 1.6, 2.4];
+const VALID_EXPANSIONS: TankExpansion[] = [0.75, 1, 1.6, 2.4];
 
 export function sanitizePersistedState(input: unknown): PersistedState {
   const def = createDefaultState();
