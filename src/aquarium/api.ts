@@ -7,6 +7,7 @@ async function postJson(url: string, body?: unknown): Promise<PersistedState | n
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      keepalive: true,
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { state?: unknown };
@@ -22,6 +23,7 @@ async function patchJson(url: string, body: unknown): Promise<PersistedState | n
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      keepalive: true,
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { state?: unknown };

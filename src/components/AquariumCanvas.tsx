@@ -3,8 +3,11 @@ import { AmbientAudioEngine } from '../aquarium/audio';
 import { renderAquarium } from '../aquarium/renderer';
 import {
   MAX_ACTIVE_FOOD,
+  MAX_ZOOM,
   applyWaterSwipe,
   clampCamera,
+  computeFitZoom,
+  computeMinZoom,
   createInitialSimulation,
   dropFood,
   findCorpseAt,
@@ -19,6 +22,7 @@ import {
   toPersistedSnapshots,
 } from '../aquarium/simulation';
 import { SpriteCache } from '../aquarium/sprites';
+import { ViewPrefs } from '../aquarium/storage';
 import {
   PersistedCorpseSnapshot,
   PersistedJellyfishSnapshot,
@@ -26,13 +30,21 @@ import {
   TankSimulationState,
 } from '../aquarium/types';
 
+export interface ViewCameraPatch {
+  zoom?: number;
+  isStandardFit?: boolean;
+  cameraXRatio?: number;
+  cameraYRatio?: number;
+}
+
 interface AquariumCanvasProps {
   persisted: PersistedState;
   serverConnected: boolean;
   audioEngine: AmbientAudioEngine;
+  initialViewPrefs: ViewPrefs;
   feedSignal: number;
   feedTargetSignal: { id: number; seq: number };
-  zoomSignal: { target: number; seq: number };
+  zoomSignal: { target: number; seq: number; standardFit?: boolean };
   adoptSignal: number;
   removeCorpseSignal: { id: number; seq: number };
   panMode: boolean;
@@ -52,6 +64,8 @@ interface AquariumCanvasProps {
   onFocusJellyfish: (jellyfishId: number | null) => void;
   onFoodCountChange?: (count: number) => void;
   onZoomChanged: (zoom: number) => void;
+  onFitZoomChanged: (fitZoom: number) => void;
+  onViewCameraChange: (patch: ViewCameraPatch) => void;
   onPixelShiftChange?: (shift: { x: number; y: number }) => void;
 }
 
@@ -59,6 +73,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   persisted,
   serverConnected,
   audioEngine,
+  initialViewPrefs,
   feedSignal,
   feedTargetSignal,
   zoomSignal,
@@ -77,17 +92,23 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   onFocusJellyfish,
   onFoodCountChange,
   onZoomChanged,
+  onFitZoomChanged,
+  onViewCameraChange,
   onPixelShiftChange,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const simRef = useRef<TankSimulationState | null>(null);
   const spritesRef = useRef<SpriteCache | null>(null);
   const persistedRef = useRef<PersistedState>(persisted);
+  const initialViewPrefsRef = useRef<ViewPrefs>(initialViewPrefs);
+  const isStandardFitRef = useRef<boolean>(initialViewPrefs.isStandardFit);
   const serverConnectedRef = useRef(serverConnected);
   const inspectedJellyfishIdRef = useRef<number | null>(inspectedJellyfishId);
   const focusedJellyfishIdRef = useRef<number | null>(focusedJellyfishId);
-  const preFocusZoomRef = useRef<number>(1.0);
+  const preFocusZoomRef = useRef<number>(initialViewPrefs.zoom);
   const focusZoomTargetRef = useRef<number | null>(null);
+  const lastViewPersistAtRef = useRef<number>(0);
+
   const onRosterSyncRef = useRef(onRosterSync);
   const onJellyfishAteRef = useRef(onJellyfishAte);
   const onJellyfishStressDeathRef = useRef(onJellyfishStressDeath);
@@ -98,9 +119,12 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   const onFocusJellyfishRef = useRef(onFocusJellyfish);
   const onFoodCountRef = useRef(onFoodCountChange);
   const onZoomChangedRef = useRef(onZoomChanged);
+  const onFitZoomChangedRef = useRef(onFitZoomChanged);
+  const onViewCameraChangeRef = useRef(onViewCameraChange);
   const onPixelShiftRef = useRef(onPixelShiftChange);
 
   persistedRef.current = persisted;
+  initialViewPrefsRef.current = initialViewPrefs;
   serverConnectedRef.current = serverConnected;
   inspectedJellyfishIdRef.current = inspectedJellyfishId;
   focusedJellyfishIdRef.current = focusedJellyfishId;
@@ -114,7 +138,21 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   onFocusJellyfishRef.current = onFocusJellyfish;
   onFoodCountRef.current = onFoodCountChange;
   onZoomChangedRef.current = onZoomChanged;
+  onFitZoomChangedRef.current = onFitZoomChanged;
+  onViewCameraChangeRef.current = onViewCameraChange;
   onPixelShiftRef.current = onPixelShiftChange;
+
+  const emitCameraPersist = (sim: TankSimulationState, immediate = false) => {
+    const now = performance.now();
+    if (!immediate && now - lastViewPersistAtRef.current < 120) return;
+    lastViewPersistAtRef.current = now;
+    onViewCameraChangeRef.current({
+      zoom: sim.zoom,
+      isStandardFit: isStandardFitRef.current,
+      cameraXRatio: Math.max(0, Math.min(1, sim.cameraX / Math.max(1, sim.worldWidth))),
+      cameraYRatio: Math.max(0, Math.min(1, sim.cameraY / Math.max(1, sim.worldHeight))),
+    });
+  };
 
   // Reconcile server-authoritative roster/corpses smoothly without snapping positions
   useEffect(() => {
@@ -122,6 +160,38 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     if (!sim) return;
     syncSimulationWithPersisted(sim, persisted);
   }, [persisted]);
+
+  // Immediately adapt tank dimensions and standard fit when tankExpansion changes
+  useEffect(() => {
+    const sim = simRef.current;
+    if (!sim) return;
+    if (sim.lastExpansionSynced === persisted.settings.tankExpansion) return;
+
+    resizeSimulation(sim, sim.viewportWidth, sim.viewportHeight, persisted.settings.tankExpansion);
+    const fitZoom = computeFitZoom(
+      sim.viewportWidth,
+      sim.viewportHeight,
+      sim.worldWidth,
+      sim.worldHeight
+    );
+    onFitZoomChangedRef.current(fitZoom);
+
+    if (isStandardFitRef.current) {
+      focusZoomTargetRef.current = null;
+      sim.zoom = fitZoom;
+      sim.cameraX = sim.worldWidth * 0.5;
+      sim.cameraY = sim.worldHeight * 0.5;
+      clampCamera(sim);
+      onZoomChangedRef.current(sim.zoom);
+      emitCameraPersist(sim, true);
+    } else {
+      const minZ = computeMinZoom(fitZoom);
+      sim.zoom = Math.max(minZ, Math.min(MAX_ZOOM, sim.zoom));
+      clampCamera(sim);
+      onZoomChangedRef.current(sim.zoom);
+      emitCameraPersist(sim, true);
+    }
+  }, [persisted.settings.tankExpansion]);
 
   // Sync single-jellyfish focus mode into simulation camera + smooth zoom
   const prevFocusRef = useRef<number | null>(null);
@@ -134,7 +204,16 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       preFocusZoomRef.current = sim.zoom;
       focusZoomTargetRef.current = Math.max(sim.zoom, 1.55);
     } else if (focusedJellyfishId === null && prevFocusRef.current !== null) {
-      focusZoomTargetRef.current = preFocusZoomRef.current;
+      if (isStandardFitRef.current) {
+        focusZoomTargetRef.current = computeFitZoom(
+          sim.viewportWidth,
+          sim.viewportHeight,
+          sim.worldWidth,
+          sim.worldHeight
+        );
+      } else {
+        focusZoomTargetRef.current = preFocusZoomRef.current;
+      }
     }
     prevFocusRef.current = focusedJellyfishId;
   }, [focusedJellyfishId]);
@@ -202,13 +281,29 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     const sim = simRef.current;
     if (!sim) return;
     focusZoomTargetRef.current = null;
-    sim.zoom = Math.max(0.42, Math.min(2.4, zoomSignal.target));
-    if (Math.abs(sim.zoom - 1) < 0.03 && sim.lastExpansionSynced <= 1 && sim.focusedJellyfishId === null) {
-      sim.cameraX = sim.worldWidth * 0.5;
-      sim.cameraY = sim.worldHeight * 0.5;
+    const fitZoom = computeFitZoom(
+      sim.viewportWidth,
+      sim.viewportHeight,
+      sim.worldWidth,
+      sim.worldHeight
+    );
+    const minZoom = computeMinZoom(fitZoom);
+
+    if (zoomSignal.standardFit) {
+      isStandardFitRef.current = true;
+      sim.zoom = fitZoom;
+      if (sim.focusedJellyfishId === null) {
+        sim.cameraX = sim.worldWidth * 0.5;
+        sim.cameraY = sim.worldHeight * 0.5;
+      }
+    } else {
+      isStandardFitRef.current = false;
+      sim.zoom = Math.max(minZoom, Math.min(MAX_ZOOM, zoomSignal.target));
     }
     clampCamera(sim);
+    onFitZoomChangedRef.current(fitZoom);
     onZoomChangedRef.current(sim.zoom);
+    emitCameraPersist(sim, true);
   }, [zoomSignal]);
 
   // Offline fallback adopt
@@ -255,7 +350,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
     if (!ctx) return;
 
     if (!spritesRef.current) {
@@ -263,7 +358,8 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     }
 
     const updateCanvasSize = () => {
-      const dpr = Math.min(Math.max(window.devicePixelRatio || 2, 2), 3);
+      // Cap DPR at 2 (never force 3x) so high-DPI phones/tablets stay crisp without exhausting GPU fill-rate or VRAM
+      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
       const rect = canvas.getBoundingClientRect();
       const w = Math.max(320, Math.floor(rect.width));
       const h = Math.max(320, Math.floor(rect.height));
@@ -273,9 +369,51 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       if (!simRef.current) {
-        simRef.current = createInitialSimulation(w, h, persistedRef.current);
+        const sim = createInitialSimulation(w, h, persistedRef.current);
+        const prefs = initialViewPrefsRef.current;
+        const fitZoom = computeFitZoom(sim.viewportWidth, sim.viewportHeight, sim.worldWidth, sim.worldHeight);
+        const minZoom = computeMinZoom(fitZoom);
+        isStandardFitRef.current = prefs.isStandardFit;
+
+        sim.zoom = prefs.isStandardFit
+          ? fitZoom
+          : Math.max(minZoom, Math.min(MAX_ZOOM, prefs.zoom));
+
+        if (!prefs.isStandardFit) {
+          sim.cameraX = prefs.cameraXRatio * sim.worldWidth;
+          sim.cameraY = prefs.cameraYRatio * sim.worldHeight;
+        }
+        clampCamera(sim);
+
+        if (focusedJellyfishIdRef.current !== null) {
+          sim.focusedJellyfishId = focusedJellyfishIdRef.current;
+          prevFocusRef.current = focusedJellyfishIdRef.current;
+          preFocusZoomRef.current = sim.zoom;
+        }
+
+        simRef.current = sim;
+        onFitZoomChangedRef.current(fitZoom);
+        onZoomChangedRef.current(sim.zoom);
       } else {
-        resizeSimulation(simRef.current, w, h, persistedRef.current.settings.tankExpansion);
+        const sim = simRef.current;
+        resizeSimulation(sim, w, h, persistedRef.current.settings.tankExpansion);
+        const fitZoom = computeFitZoom(
+          sim.viewportWidth,
+          sim.viewportHeight,
+          sim.worldWidth,
+          sim.worldHeight
+        );
+        const minZoom = computeMinZoom(fitZoom);
+        if (isStandardFitRef.current && sim.focusedJellyfishId === null) {
+          sim.zoom = fitZoom;
+          sim.cameraX = sim.worldWidth * 0.5;
+          sim.cameraY = sim.worldHeight * 0.5;
+        } else {
+          sim.zoom = Math.max(minZoom, Math.min(MAX_ZOOM, sim.zoom));
+        }
+        clampCamera(sim);
+        onFitZoomChangedRef.current(fitZoom);
+        onZoomChangedRef.current(sim.zoom);
       }
     };
 
@@ -286,9 +424,19 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     let rafId = 0;
     let lastTimestamp = performance.now();
     let shiftNotifyAcc = 0;
+    let lastShiftX = 0;
+    let lastShiftY = 0;
     let lastFoodCount = -1;
+    let disposed = false;
 
     const frame = (now: number) => {
+      if (disposed) return;
+
+      if (document.visibilityState === 'hidden') {
+        rafId = 0;
+        return;
+      }
+
       const dt = (now - lastTimestamp) / 1000;
       lastTimestamp = now;
 
@@ -337,8 +485,6 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
             onTurtleAteJellyfishRef.current(jellyfishId);
           },
           onRosterChanged: (snapshots, corpses, deltas) => {
-            // When connected to continuous server, server SSE is authoritative for stats/roster;
-            // only push local roster sync when running in offline fallback mode.
             if (!serverConnectedRef.current) {
               onRosterSyncRef.current(snapshots, corpses, deltas);
             }
@@ -360,7 +506,13 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
         shiftNotifyAcc += dt;
         if (shiftNotifyAcc > 1.5 && onPixelShiftRef.current) {
           shiftNotifyAcc = 0;
-          onPixelShiftRef.current({ x: Math.round(shift.x * 0.4), y: Math.round(shift.y * 0.4) });
+          const sx = Math.round(shift.x * 0.4);
+          const sy = Math.round(shift.y * 0.4);
+          if (sx !== lastShiftX || sy !== lastShiftY) {
+            lastShiftX = sx;
+            lastShiftY = sy;
+            onPixelShiftRef.current({ x: sx, y: sy });
+          }
         }
 
         renderAquarium(ctx, sim, currentPersisted, sprites, shift);
@@ -369,12 +521,32 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       rafId = requestAnimationFrame(frame);
     };
 
-    rafId = requestAnimationFrame(frame);
+    const handleVisibilityChange = () => {
+      if (disposed) return;
+      if (document.visibilityState === 'visible') {
+        lastTimestamp = performance.now();
+        if (rafId === 0) {
+          rafId = requestAnimationFrame(frame);
+        }
+      } else if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (document.visibilityState !== 'hidden') {
+      rafId = requestAnimationFrame(frame);
+    }
 
     return () => {
+      disposed = true;
       clearLongPressTimer();
-      cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
       ro.disconnect();
+      spritesRef.current?.dispose();
+      spritesRef.current = null;
     };
   }, [audioEngine]);
 
@@ -387,10 +559,13 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
 
+    const fitZoom = computeFitZoom(sim.viewportWidth, sim.viewportHeight, sim.worldWidth, sim.worldHeight);
+    const minZoom = computeMinZoom(fitZoom);
     const before = screenToWorld(sim, sx, sy);
     const zoomFactor = e.deltaY < 0 ? 1.1 : 0.91;
-    const nextZoom = Math.max(0.42, Math.min(2.4, sim.zoom * zoomFactor));
+    const nextZoom = Math.max(minZoom, Math.min(MAX_ZOOM, sim.zoom * zoomFactor));
     focusZoomTargetRef.current = null;
+    isStandardFitRef.current = false;
     sim.zoom = nextZoom;
 
     if (sim.focusedJellyfishId === null) {
@@ -399,6 +574,7 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
     }
     clampCamera(sim);
     onZoomChanged(sim.zoom);
+    emitCameraPersist(sim, false);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -461,12 +637,21 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       const newMidX = (pts[0].x + pts[1].x) * 0.5;
       const newMidY = (pts[0].y + pts[1].y) * 0.5;
 
+      const fitZoom = computeFitZoom(
+        sim.viewportWidth,
+        sim.viewportHeight,
+        sim.worldWidth,
+        sim.worldHeight
+      );
+      const minZoom = computeMinZoom(fitZoom);
       const scaleDelta = newDist / pinchRef.current.dist;
-      sim.zoom = Math.max(0.42, Math.min(2.4, sim.zoom * scaleDelta));
+      isStandardFitRef.current = false;
+      sim.zoom = Math.max(minZoom, Math.min(MAX_ZOOM, sim.zoom * scaleDelta));
       sim.cameraX -= (newMidX - pinchRef.current.midX) / sim.zoom;
       sim.cameraY -= (newMidY - pinchRef.current.midY) / sim.zoom;
       clampCamera(sim);
       onZoomChanged(sim.zoom);
+      emitCameraPersist(sim, false);
 
       pinchRef.current = { dist: newDist, midX: newMidX, midY: newMidY };
       return;
@@ -489,9 +674,11 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
       if (g.movedDist >= 10 && sim.focusedJellyfishId !== null) {
         onFocusJellyfishRef.current(null);
       }
+      isStandardFitRef.current = false;
       sim.cameraX -= dx / sim.zoom;
       sim.cameraY -= dy / sim.zoom;
       clampCamera(sim);
+      emitCameraPersist(sim, false);
     } else if (g.movedDist >= 10) {
       const worldPos = screenToWorld(sim, x, y);
       const vx = (dx / dt) / sim.zoom;
@@ -515,6 +702,9 @@ export const AquariumCanvas: React.FC<AquariumCanvasProps> = ({
 
     const g = gestureRef.current;
     const sim = simRef.current;
+    if (sim && g.mode === 'pan' && g.movedDist >= 2) {
+      emitCameraPersist(sim, true);
+    }
     if (g.active && !g.longPressed && sim && g.mode === 'water' && g.movedDist < 12) {
       const worldPos = screenToWorld(sim, g.startX, g.startY);
       const tappedJellyfish = findJellyfishAt(sim, worldPos.x, worldPos.y);

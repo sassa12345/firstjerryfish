@@ -603,17 +603,34 @@ function seedInitialBubbles(state: TankSimulationState): void {
   }
 }
 
+export const MAX_ZOOM = 2.6;
+
+export function computeFitZoom(
+  viewportWidth: number,
+  viewportHeight: number,
+  worldWidth: number,
+  worldHeight: number
+): number {
+  const fitX = Math.max(1, viewportWidth) / Math.max(1, worldWidth);
+  const fitY = Math.max(1, viewportHeight) / Math.max(1, worldHeight);
+  return Math.max(0.25, Math.min(MAX_ZOOM, Math.min(fitX, fitY)));
+}
+
+export function computeMinZoom(fitZoom: number): number {
+  return Math.max(0.25, Math.min(0.35, fitZoom * 0.78));
+}
+
 export function clampCamera(state: TankSimulationState): void {
   const halfViewW = (state.viewportWidth * 0.5) / state.zoom;
   const halfViewH = (state.viewportHeight * 0.5) / state.zoom;
 
-  if (halfViewW * 2 >= state.worldWidth) {
+  if (halfViewW * 2 >= state.worldWidth - 0.5) {
     state.cameraX = state.worldWidth * 0.5;
   } else {
     state.cameraX = Math.max(halfViewW, Math.min(state.worldWidth - halfViewW, state.cameraX));
   }
 
-  if (halfViewH * 2 >= state.worldHeight) {
+  if (halfViewH * 2 >= state.worldHeight - 0.5) {
     state.cameraY = state.worldHeight * 0.5;
   } else {
     state.cameraY = Math.max(halfViewH, Math.min(state.worldHeight - halfViewH, state.cameraY));
@@ -1132,16 +1149,18 @@ export function sampleCurrentAt(
   y: number
 ): { fx: number; fy: number } {
   const nat = sampleNaturalCurrentAt(state, x, y);
+  if (state.currents.length === 0) return nat;
   let fx = nat.fx;
   let fy = nat.fy;
-  for (const c of state.currents) {
+  for (let i = 0; i < state.currents.length; i++) {
+    const c = state.currents[i];
     const dx = x - c.x;
     const dy = y - c.y;
     const distSq = dx * dx + dy * dy;
     if (distSq < c.radius * c.radius) {
       const dist = Math.sqrt(distSq) + 0.001;
       const falloff = (1 - dist / c.radius) * (c.life / c.maxLife);
-      if (Math.hypot(c.vx, c.vy) > 5) {
+      if (c.vx * c.vx + c.vy * c.vy > 25) {
         fx += c.vx * falloff * 0.44;
         fy += c.vy * falloff * 0.44;
       } else {
@@ -1374,11 +1393,12 @@ export function stepSimulation(
   diedDelta += sharkResult.diedDelta;
 
   if (
-    fedDelta > 0 ||
-    bornDelta > 0 ||
-    diedDelta > 0 ||
-    corpseSettledNow ||
-    Math.floor(state.time * 2) !== Math.floor((state.time - dt) * 2)
+    !serverAuthoritative &&
+    (fedDelta > 0 ||
+      bornDelta > 0 ||
+      diedDelta > 0 ||
+      corpseSettledNow ||
+      Math.floor(state.time * 2) !== Math.floor((state.time - dt) * 2))
   ) {
     callbacks.onRosterChanged(
       toPersistedSnapshots(state.jellyfish),
@@ -1623,14 +1643,16 @@ function stepSingleJellyfish(
   }
 
   // Gentle bell-to-bell cushioning on overlapping depth plane
-  for (const other of state.jellyfish) {
+  for (let oi = 0; oi < state.jellyfish.length; oi++) {
+    const other = state.jellyfish[oi];
     if (other.id === j.id) continue;
     if (Math.abs(j.zDepth - other.zDepth) > 0.22) continue;
     const dx = j.x - other.x;
     const dy = j.y - other.y;
-    const dist = Math.hypot(dx, dy);
     const bodyGap = j.isBaby && other.isBaby ? 28 : 42;
-    if (dist > 0.1 && dist < bodyGap) {
+    const distSq = dx * dx + dy * dy;
+    if (distSq > 0.01 && distSq < bodyGap * bodyGap) {
+      const dist = Math.sqrt(distSq);
       const cushion = ((bodyGap - dist) / bodyGap) * 3.8 * dt;
       j.vx += (dx / dist) * cushion;
       j.vy += (dy / dist) * cushion * 0.65;
@@ -1779,6 +1801,7 @@ function stepAmbientAnemones(state: TankSimulationState, dt: number): void {
   const damping = Math.pow(0.03, dt);
   for (const anem of state.ambientAnemones) {
     const baseX = anem.xRatio * state.worldWidth;
+    const curr = sampleCurrentAt(state, baseX, state.seabedY - 12);
     for (const arm of anem.arms) {
       const rootX = baseX + arm.baseOffsetX;
       const rootY = state.seabedY + 2;
@@ -1798,7 +1821,6 @@ function stepAmbientAnemones(state: TankSimulationState, dt: number): void {
         n.py = n.y;
 
         const sway = Math.sin(state.time * 0.7 + arm.phaseOffset + k * 0.45) * 7.5;
-        const curr = sampleCurrentAt(state, n.x, n.y);
         const ax = sway + arm.baseOffsetX * 0.7 + curr.fx * 1.5;
         const ay = -9.5 + curr.fy * 1.5;
 
@@ -1806,24 +1828,24 @@ function stepAmbientAnemones(state: TankSimulationState, dt: number): void {
         n.y += vy + ay * dt * dt * 8.0;
       }
 
-      for (let iter = 0; iter < 4; iter++) {
+      for (let iter = 0; iter < 3; iter++) {
         nodes[0].x = rootX;
         nodes[0].y = rootY;
         for (let k = 1; k < nodes.length; k++) {
           const prev = nodes[k - 1];
-          const curr = nodes[k];
-          const dx = curr.x - prev.x;
-          const dy = curr.y - prev.y;
+          const currN = nodes[k];
+          const dx = currN.x - prev.x;
+          const dy = currN.y - prev.y;
           const dist = Math.hypot(dx, dy) || 0.001;
           const diff = (dist - arm.segmentLen) / dist;
           if (k === 1) {
-            curr.x -= dx * diff;
-            curr.y -= dy * diff;
+            currN.x -= dx * diff;
+            currN.y -= dy * diff;
           } else {
             prev.x += dx * diff * 0.25;
             prev.y += dy * diff * 0.25;
-            curr.x -= dx * diff * 0.75;
-            curr.y -= dy * diff * 0.75;
+            currN.x -= dx * diff * 0.75;
+            currN.y -= dy * diff * 0.75;
           }
         }
       }
@@ -1836,6 +1858,8 @@ function stepTentacles(state: TankSimulationState, j: JellyfishEntity, dt: numbe
   const verletDamping = Math.pow(0.055, dt);
   const trailX = Math.max(-3.6, Math.min(3.6, -j.vx * 0.18));
   const effectiveSegScale = 1 - j.tuckFactor * 0.34;
+  const curr = sampleCurrentAt(state, j.x, j.y + 14);
+  const dtSqFactor = dt * dt * 5.2;
 
   for (const strand of j.tentacles) {
     // Exclude high-frequency tremble from Verlet anchor so tentacles never whip/kink
@@ -1857,10 +1881,12 @@ function stepTentacles(state: TankSimulationState, j: JellyfishEntity, dt: numbe
     nodes[0].py = anchor.y;
 
     const targetLen = strand.segmentLen * effectiveSegScale;
+    const maxStep = targetLen * 1.4;
+    const oralAmp = strand.isOralArm ? 3.2 : 4.4;
+    const ayBase = 4.8 + Math.max(-1.2, -j.vy * 0.08) + curr.fy * 0.65;
 
     for (let k = 1; k < nodes.length; k++) {
       const n = nodes[k];
-      const maxStep = targetLen * 1.4;
       const vx = Math.max(-maxStep, Math.min(maxStep, (n.x - n.px) * verletDamping));
       const vy = Math.max(-maxStep, Math.min(maxStep, (n.y - n.py) * verletDamping));
       n.px = n.x;
@@ -1868,44 +1894,40 @@ function stepTentacles(state: TankSimulationState, j: JellyfishEntity, dt: numbe
 
       const t = k / nodes.length;
       const swayForce =
-        Math.sin(state.time * 0.45 + strand.phaseOffset - k * 0.3) *
-          (strand.isOralArm ? 3.2 : 4.4) +
+        Math.sin(state.time * 0.45 + strand.phaseOffset - k * 0.3) * oralAmp +
         Math.cos(state.time * 0.25 + strand.phaseOffset * 1.2 - k * 0.2) * 1.8 * t;
-
-      const curr = sampleCurrentAt(state, n.x, n.y);
 
       // Keep vertical bias softly downward so tentacles always drape calmly beneath the bell
       const ax = swayForce + trailX + curr.fx * 0.85;
-      const ay = 4.8 + Math.max(-1.2, -j.vy * 0.08) + curr.fy * 0.65;
 
-      n.x += vx + ax * dt * dt * 5.2;
-      n.y += vy + ay * dt * dt * 5.2;
+      n.x += vx + ax * dtSqFactor;
+      n.y += vy + ayBase * dtSqFactor;
     }
 
-    for (let iter = 0; iter < 8; iter++) {
+    for (let iter = 0; iter < 5; iter++) {
       nodes[0].x = anchor.x;
       nodes[0].y = anchor.y;
       for (let k = 1; k < nodes.length; k++) {
         const prev = nodes[k - 1];
-        const curr = nodes[k];
+        const currN = nodes[k];
 
         // Prevent upward inversion above parent node that flips ASCII glyphs 180deg
-        if (curr.y < prev.y + targetLen * 0.22) {
-          curr.y = prev.y + targetLen * 0.22;
+        if (currN.y < prev.y + targetLen * 0.22) {
+          currN.y = prev.y + targetLen * 0.22;
         }
 
-        const dx = curr.x - prev.x;
-        const dy = curr.y - prev.y;
+        const dx = currN.x - prev.x;
+        const dy = currN.y - prev.y;
         const dist = Math.hypot(dx, dy) || 0.001;
         const diff = (dist - targetLen) / dist;
         if (k === 1) {
-          curr.x -= dx * diff;
-          curr.y -= dy * diff;
+          currN.x -= dx * diff;
+          currN.y -= dy * diff;
         } else {
           prev.x += dx * diff * 0.14;
           prev.y += dy * diff * 0.14;
-          curr.x -= dx * diff * 0.86;
-          curr.y -= dy * diff * 0.86;
+          currN.x -= dx * diff * 0.86;
+          currN.y -= dy * diff * 0.86;
         }
       }
     }
@@ -2066,23 +2088,35 @@ function stepSeabedVents(state: TankSimulationState, dt: number): void {
 }
 
 function stepBiolumPlankton(state: TankSimulationState, dt: number): void {
-  for (const p of state.biolumPlankton) {
+  const decay = Math.pow(0.45, dt);
+  const hasFastVisitor =
+    state.rareVisitor !== null &&
+    (state.rareVisitor.kind === 'tuna' || state.rareVisitor.kind === 'shark');
+  const visitor = state.rareVisitor;
+
+  for (let i = 0; i < state.biolumPlankton.length; i++) {
+    const p = state.biolumPlankton[i];
     p.phase += dt * 1.1;
     const curr = sampleCurrentAt(state, p.x, p.y);
     let agitate = Math.hypot(curr.fx, curr.fy) * 0.04;
-    for (const j of state.jellyfish) {
-      const dist = Math.hypot(p.x - j.x, p.y - j.y);
-      if (dist < 46) {
-        agitate += (1 - dist / 46) * 0.85;
+    for (let ji = 0; ji < state.jellyfish.length; ji++) {
+      const j = state.jellyfish[ji];
+      const dx = p.x - j.x;
+      const dy = p.y - j.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < 2116) {
+        agitate += (1 - Math.sqrt(distSq) / 46) * 0.85;
       }
     }
-    if (state.rareVisitor && (state.rareVisitor.kind === 'tuna' || state.rareVisitor.kind === 'shark')) {
-      const distV = Math.hypot(p.x - state.rareVisitor.x, p.y - state.rareVisitor.y);
-      if (distV < 54) {
-        agitate += (1 - distV / 54) * 1.15;
+    if (hasFastVisitor && visitor) {
+      const dxV = p.x - visitor.x;
+      const dyV = p.y - visitor.y;
+      const distVSq = dxV * dxV + dyV * dyV;
+      if (distVSq < 2916) {
+        agitate += (1 - Math.sqrt(distVSq) / 54) * 1.15;
       }
     }
-    p.excitement = Math.max(0, Math.min(1, p.excitement * Math.pow(0.45, dt) + agitate * dt * 2.2));
+    p.excitement = Math.max(0, Math.min(1, p.excitement * decay + agitate * dt * 2.2));
     p.x += (p.vx + Math.sin(p.phase) * 1.8 + curr.fx * 0.38) * dt;
     p.y += (p.vy + Math.cos(p.phase * 0.7) * 1.1 + curr.fy * 0.32) * dt;
 
@@ -2277,26 +2311,27 @@ function stepSardines(state: TankSimulationState, activity: number, dt: number):
     let aliCount = 0;
     let cohCount = 0;
 
-    for (const other of sardines) {
+    for (let oi = 0; oi < sardines.length; oi++) {
+      const other = sardines[oi];
       if (other.id === s.id || other.isHooked) continue;
       const dx = other.x - s.x;
       const dy = other.y - s.y;
-      const d = Math.hypot(dx, dy);
-      if (d > 0.1 && d < 18) {
+      const dSq = dx * dx + dy * dy;
+      if (dSq >= 13225) continue;
+      if (dSq > 0.01 && dSq < 324) {
+        const d = Math.sqrt(dSq);
         const push = (18 - d) / 18;
         sepX -= (dx / d) * push;
         sepY -= (dy / d) * push;
       }
-      if (d < 74) {
+      if (dSq < 5476) {
         aliX += other.vx;
         aliY += other.vy;
         aliCount++;
       }
-      if (d < 115) {
-        cohX += other.x;
-        cohY += other.y;
-        cohCount++;
-      }
+      cohX += other.x;
+      cohY += other.y;
+      cohCount++;
     }
 
     let steerX = sepX * 52;
@@ -2324,8 +2359,9 @@ function stepSardines(state: TankSimulationState, activity: number, dt: number):
     } else if (fe && (fe.phase === 'hooked' || fe.phase === 'reeling')) {
       const dfx = s.x - fe.hookX;
       const dfy = s.y - fe.hookY;
-      const df = Math.hypot(dfx, dfy);
-      if (df > 0.1 && df < 85) {
+      const dfSq = dfx * dfx + dfy * dfy;
+      if (dfSq > 0.01 && dfSq < 7225) {
+        const df = Math.sqrt(dfSq);
         const flee = ((85 - df) / 85) * 95;
         steerX += (dfx / df) * flee;
         steerY += (dfy / df) * flee;
@@ -2337,10 +2373,11 @@ function stepSardines(state: TankSimulationState, activity: number, dt: number):
     if (state.rareVisitor) {
       const rx = s.x - state.rareVisitor.x;
       const ry = s.y - state.rareVisitor.y;
-      const rDist = Math.hypot(rx, ry);
+      const rDistSq = rx * rx + ry * ry;
       const fearRadius =
         state.rareVisitor.kind === 'tuna' || state.rareVisitor.kind === 'shark' ? 145 : 92;
-      if (rDist > 0.1 && rDist < fearRadius) {
+      if (rDistSq > 0.01 && rDistSq < fearRadius * fearRadius) {
+        const rDist = Math.sqrt(rDistSq);
         const urge = Math.pow(1 - rDist / fearRadius, 1.1) * 155;
         steerX += (rx / rDist) * urge;
         steerY += (ry / rDist) * urge;
@@ -2349,11 +2386,13 @@ function stepSardines(state: TankSimulationState, activity: number, dt: number):
     }
 
     // Cushion around jellyfish bells
-    for (const j of state.jellyfish) {
+    for (let ji = 0; ji < state.jellyfish.length; ji++) {
+      const j = state.jellyfish[ji];
       const jdx = s.x - j.x;
       const jdy = s.y - j.y;
-      const jd = Math.hypot(jdx, jdy);
-      if (jd > 0.1 && jd < 42) {
+      const jdSq = jdx * jdx + jdy * jdy;
+      if (jdSq > 0.01 && jdSq < 1764) {
+        const jd = Math.sqrt(jdSq);
         steerX += (jdx / jd) * 44;
         steerY += (jdy / jd) * 44;
       }

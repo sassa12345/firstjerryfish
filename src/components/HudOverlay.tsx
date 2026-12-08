@@ -21,7 +21,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { MAX_ACTIVE_FOOD } from '../aquarium/simulation';
+import { MAX_ACTIVE_FOOD, MAX_ZOOM } from '../aquarium/simulation';
 import { computeElapsedDays, exportStateAsJson, sanitizePersistedState } from '../aquarium/storage';
 import {
   CREATURE_PALETTES,
@@ -49,6 +49,9 @@ interface HudOverlayProps {
   drawerOpen: boolean;
   isFullscreen: boolean;
   zoom: number;
+  fitZoom: number;
+  minZoom: number;
+  isStandardFit: boolean;
   panMode: boolean;
   activeFoodCount: number;
   wakeLockStatus: 'active' | 'inactive' | 'unsupported';
@@ -65,6 +68,7 @@ interface HudOverlayProps {
   onFeedTarget: (jellyfishId: number) => void;
   onAdoptJellyfish: () => void;
   onZoomStep: (nextZoom: number) => void;
+  onResetToStandardZoom: () => void;
   onTogglePanMode: () => void;
   onToggleSound: () => void;
   onToggleFullscreen: () => void;
@@ -147,6 +151,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   drawerOpen,
   isFullscreen,
   zoom,
+  fitZoom,
+  minZoom,
+  isStandardFit,
   panMode,
   activeFoodCount,
   wakeLockStatus,
@@ -163,6 +170,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onFeedTarget,
   onAdoptJellyfish,
   onZoomStep,
+  onResetToStandardZoom,
   onTogglePanMode,
   onToggleSound,
   onToggleFullscreen,
@@ -230,8 +238,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {/* Main HUD layer (hidden by default, toggled by bottom-right UI button) */}
       <div
         style={{ transform: `translate3d(${hudShift.x}px, ${hudShift.y}px, 0)` }}
-        className={`pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-5 sm:p-7 transition-opacity duration-400 ease-out ${
-          hudVisible || drawerOpen ? 'opacity-100' : 'opacity-0'
+        className={`pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-5 sm:p-7 transition-opacity duration-300 ease-out ${
+          hudVisible || drawerOpen ? 'opacity-100' : 'opacity-0 invisible'
         }`}
       >
         {/* Top Row */}
@@ -345,8 +353,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           }`}
         >
           <div
-            className={`flex items-center gap-1 px-2 py-1.5 rounded-xl bg-[#040e1c]/82 backdrop-blur-md border border-[#38f2ff]/15 shadow-lg shadow-black/40 overflow-x-auto max-w-full ${
-              hudVisible || drawerOpen ? 'pointer-events-auto' : 'pointer-events-none'
+            className={`flex items-center gap-1 px-2 py-1.5 rounded-xl bg-[#040e1c]/82 border border-[#38f2ff]/15 shadow-lg shadow-black/40 overflow-x-auto max-w-full ${
+              hudVisible || drawerOpen ? 'pointer-events-auto backdrop-blur-md' : 'pointer-events-none'
             }`}
           >
             <button
@@ -369,7 +377,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {/* Zoom controls */}
             <button
               type="button"
-              onClick={() => onZoomStep(Math.max(0.45, zoom - 0.18))}
+              onClick={() => onZoomStep(Math.max(minZoom, zoom / 1.18))}
               className="min-h-[44px] min-w-[40px] px-2 py-2 rounded-lg text-[#c2ddf0] hover:text-white hover:bg-white/8 transition-colors flex items-center justify-center shrink-0"
               aria-label="縮小"
             >
@@ -377,15 +385,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onZoomStep(1.0)}
-              className="min-h-[44px] px-2 py-2 rounded-lg font-mono-aa text-xs tabular-nums text-[#a8cce6] hover:text-white hover:bg-white/8 transition-colors whitespace-nowrap shrink-0"
-              aria-label="拡大率を100%に戻す"
+              onClick={onResetToStandardZoom}
+              className={`min-h-[44px] px-2 py-2 rounded-lg font-mono-aa text-xs tabular-nums hover:text-white hover:bg-white/8 transition-colors whitespace-nowrap shrink-0 ${
+                isStandardFit || Math.abs(zoom - fitZoom) < 0.015
+                  ? 'text-[#7ff6ff]'
+                  : 'text-[#a8cce6]'
+              }`}
+              aria-label="標準サイズ（水槽全体表示）に戻す"
+              title="標準サイズ（水槽全体表示）に戻す"
             >
               {zoomPct}%
             </button>
             <button
               type="button"
-              onClick={() => onZoomStep(Math.min(2.4, zoom + 0.18))}
+              onClick={() => onZoomStep(Math.min(MAX_ZOOM, zoom * 1.18))}
               className="min-h-[44px] min-w-[40px] px-2 py-2 rounded-lg text-[#c2ddf0] hover:text-white hover:bg-white/8 transition-colors flex items-center justify-center shrink-0"
               aria-label="拡大"
             >
@@ -630,10 +643,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           type="button"
           onClick={onToggleHud}
           style={{ transform: `translate3d(${hudShift.x}px, ${hudShift.y}px, 0)` }}
-          className={`fixed bottom-5 right-5 sm:bottom-7 sm:right-7 z-30 min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl backdrop-blur-md border transition-all flex items-center justify-center gap-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38f2ff]/60 ${
+          className={`fixed bottom-5 right-5 sm:bottom-7 sm:right-7 z-30 min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl border transition-all flex items-center justify-center gap-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38f2ff]/60 ${
             hudVisible
-              ? 'bg-[#08192e]/85 border-[#38f2ff]/35 text-[#7ff6ff] opacity-95'
-              : 'bg-[#040e1c]/45 border-white/10 text-[#9ec4df]/75 opacity-55 hover:opacity-100 hover:border-[#38f2ff]/30 hover:text-[#eef8ff]'
+              ? 'bg-[#08192e]/85 border-[#38f2ff]/35 text-[#7ff6ff] opacity-95 backdrop-blur-sm'
+              : 'bg-[#040e1c]/60 border-white/10 text-[#9ec4df]/75 opacity-55 hover:opacity-100 hover:border-[#38f2ff]/30 hover:text-[#eef8ff]'
           }`}
           aria-label={hudVisible ? 'UIを非表示にする' : 'UIを表示する'}
         >
@@ -718,7 +731,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   })}
                 </div>
                 <p className="text-xs text-[#6f93b0] leading-relaxed">
-                  水槽のサイズを切り替えると遊泳エリアや生息バランスが変わります。拡大・縮小や視点移動もできます。
+                  標準表示サイズは設定した水槽が画面いっぱいに映る倍率に自動調整され、拡大率や視点位置は閉じても保持されます。
                 </p>
               </section>
 

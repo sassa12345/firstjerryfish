@@ -15,10 +15,15 @@ import {
 } from './aquarium/api';
 import { AmbientAudioEngine } from './aquarium/audio';
 import { makeCorpseFromJellyfish } from './aquarium/ecology';
+import { computeMinZoom } from './aquarium/simulation';
 import {
+  DEFAULT_VIEW_PREFS,
+  ViewPrefs,
   createDefaultState,
   loadLocalCacheState,
+  loadViewPrefs,
   saveLocalCacheState,
+  saveViewPrefs,
 } from './aquarium/storage';
 import {
   AquariumSettings,
@@ -27,7 +32,7 @@ import {
   PersistedJellyfishSnapshot,
   PersistedState,
 } from './aquarium/types';
-import { AquariumCanvas } from './components/AquariumCanvas';
+import { AquariumCanvas, ViewCameraPatch } from './components/AquariumCanvas';
 import { HudOverlay } from './components/HudOverlay';
 
 interface WakeLockSentinelLike {
@@ -36,8 +41,15 @@ interface WakeLockSentinelLike {
 }
 
 export default function App() {
+  const initialViewPrefsRef = useRef<ViewPrefs | null>(null);
+  if (!initialViewPrefsRef.current) {
+    initialViewPrefsRef.current = loadViewPrefs();
+  }
+  const initialPrefs = initialViewPrefsRef.current;
+  const viewPrefsRef = useRef<ViewPrefs>({ ...initialPrefs });
+
   const [persisted, setPersisted] = useState<PersistedState>(() => loadLocalCacheState());
-  const [hudVisible, setHudVisible] = useState(false);
+  const [hudVisible, setHudVisible] = useState(initialPrefs.hudVisible);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [feedSignal, setFeedSignal] = useState(0);
   const [feedTargetSignal, setFeedTargetSignal] = useState({ id: 0, seq: 0 });
@@ -48,11 +60,17 @@ export default function App() {
   const [pendingKillJellyfish, setPendingKillJellyfish] =
     useState<PersistedJellyfishSnapshot | null>(null);
   const [inspectedJellyfishId, setInspectedJellyfishId] = useState<number | null>(null);
-  const [focusedJellyfishId, setFocusedJellyfishId] = useState<number | null>(null);
+  const [focusedJellyfishId, setFocusedJellyfishId] = useState<number | null>(
+    initialPrefs.focusedJellyfishId
+  );
   const [activeFoodCount, setActiveFoodCount] = useState(0);
-  const [zoom, setZoom] = useState(1.0);
-  const [zoomSignal, setZoomSignal] = useState({ target: 1.0, seq: 0 });
-  const [panMode, setPanMode] = useState(false);
+  const [zoom, setZoom] = useState(initialPrefs.zoom);
+  const [fitZoom, setFitZoom] = useState(1.0);
+  const [isStandardFit, setIsStandardFit] = useState(initialPrefs.isStandardFit);
+  const [zoomSignal, setZoomSignal] = useState<{ target: number; seq: number; standardFit?: boolean }>(
+    { target: initialPrefs.zoom, seq: 0 }
+  );
+  const [panMode, setPanMode] = useState(initialPrefs.panMode);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudShift, setHudShift] = useState({ x: 0, y: 0 });
   const [resetKey, setResetKey] = useState(0);
@@ -70,8 +88,49 @@ export default function App() {
 
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const soundEnabledRef = useRef(persisted.settings.soundEnabled);
+  const latestPersistedRef = useRef(persisted);
+  latestPersistedRef.current = persisted;
+  const lastLocalSaveAtRef = useRef(0);
 
-  const applyServerState = useCallback((next: PersistedState) => {
+  const updateViewPrefs = useCallback((patch: Partial<ViewPrefs>) => {
+    const next = { ...viewPrefsRef.current, ...patch };
+    viewPrefsRef.current = next;
+    saveViewPrefs(next);
+  }, []);
+
+  const handleViewCameraChange = useCallback(
+    (patch: ViewCameraPatch) => {
+      updateViewPrefs(patch);
+      if (patch.isStandardFit !== undefined) {
+        setIsStandardFit(patch.isStandardFit);
+      }
+    },
+    [updateViewPrefs]
+  );
+
+  useEffect(() => {
+    updateViewPrefs({ hudVisible, panMode, focusedJellyfishId });
+  }, [hudVisible, panMode, focusedJellyfishId, updateViewPrefs]);
+
+  useEffect(() => {
+    const flushCache = () => {
+      saveLocalCacheState(latestPersistedRef.current);
+      saveViewPrefs(viewPrefsRef.current);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushCache();
+      }
+    };
+    window.addEventListener('pagehide', flushCache);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushCache);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  const applyServerState = useCallback((next: PersistedState, forceSave = false) => {
     setPersisted((prev) => ({
       ...next,
       // Sound playback stays per-browser-session (starts muted until user toggles)
@@ -80,7 +139,11 @@ export default function App() {
         soundEnabled: prev.settings.soundEnabled,
       },
     }));
-    saveLocalCacheState(next);
+    const now = Date.now();
+    if (forceSave || now - lastLocalSaveAtRef.current >= 15000) {
+      lastLocalSaveAtRef.current = now;
+      saveLocalCacheState(next);
+    }
   }, []);
 
   // Connect to 24/7 server simulation via SSE stream + initial fetch
@@ -351,17 +414,29 @@ export default function App() {
 
   const handleUpdateSettings = useCallback(
     (patch: Partial<AquariumSettings>) => {
+      const expansionChanged =
+        patch.tankExpansion !== undefined &&
+        patch.tankExpansion !== latestPersistedRef.current.settings.tankExpansion;
+      if (expansionChanged && patch.tankExpansion) {
+        setIsStandardFit(true);
+        setZoomSignal((prev) => ({
+          target: 1 / patch.tankExpansion!,
+          seq: prev.seq + 1,
+          standardFit: true,
+        }));
+      }
       setPersisted((prev) => {
         const next: PersistedState = {
           ...prev,
           settings: { ...prev.settings, ...patch },
         };
         saveLocalCacheState(next);
+        lastLocalSaveAtRef.current = Date.now();
         return next;
       });
       if (serverSyncState === 'live') {
         void updateSettingsOnServer(patch).then((updated) => {
-          if (updated) applyServerState(updated);
+          if (updated) applyServerState(updated, true);
         });
       }
     },
@@ -423,12 +498,17 @@ export default function App() {
     setPendingKillJellyfish(null);
     setInspectedJellyfishId(null);
     setFocusedJellyfishId(null);
-    setZoom(1.0);
+    setHudVisible(false);
     setPanMode(false);
+    setIsStandardFit(true);
+    setZoom(1.0);
+    viewPrefsRef.current = { ...DEFAULT_VIEW_PREFS };
+    saveViewPrefs(viewPrefsRef.current);
+    setZoomSignal((prev) => ({ target: 1.0, seq: prev.seq + 1, standardFit: true }));
     if (serverSyncState === 'live') {
       void resetTankOnServer().then((fresh) => {
         const next = fresh ?? createDefaultState();
-        applyServerState(next);
+        applyServerState(next, true);
         setResetKey((k) => k + 1);
       });
     } else {
@@ -469,6 +549,8 @@ export default function App() {
       ? persisted.jellyfish.find((j) => j.id === focusedJellyfishId) ?? null
       : null;
 
+  const minZoom = computeMinZoom(fitZoom);
+
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#02050e]">
       <AquariumCanvas
@@ -476,6 +558,7 @@ export default function App() {
         persisted={persisted}
         serverConnected={serverSyncState === 'live'}
         audioEngine={audioRef.current}
+        initialViewPrefs={viewPrefsRef.current}
         feedSignal={feedSignal}
         feedTargetSignal={feedTargetSignal}
         zoomSignal={zoomSignal}
@@ -494,6 +577,8 @@ export default function App() {
         onFocusJellyfish={setFocusedJellyfishId}
         onFoodCountChange={setActiveFoodCount}
         onZoomChanged={setZoom}
+        onFitZoomChanged={setFitZoom}
+        onViewCameraChange={handleViewCameraChange}
         onPixelShiftChange={setHudShift}
       />
 
@@ -503,6 +588,9 @@ export default function App() {
         drawerOpen={drawerOpen}
         isFullscreen={isFullscreen}
         zoom={zoom}
+        fitZoom={fitZoom}
+        minZoom={minZoom}
+        isStandardFit={isStandardFit}
         panMode={panMode}
         activeFoodCount={activeFoodCount}
         wakeLockStatus={wakeLockStatus}
@@ -520,9 +608,14 @@ export default function App() {
           setFeedTargetSignal((prev) => ({ id: jellyfishId, seq: prev.seq + 1 }))
         }
         onAdoptJellyfish={handleAdoptJellyfish}
-        onZoomStep={(nextZoom) =>
-          setZoomSignal((prev) => ({ target: nextZoom, seq: prev.seq + 1 }))
-        }
+        onZoomStep={(nextZoom) => {
+          setIsStandardFit(false);
+          setZoomSignal((prev) => ({ target: nextZoom, seq: prev.seq + 1, standardFit: false }));
+        }}
+        onResetToStandardZoom={() => {
+          setIsStandardFit(true);
+          setZoomSignal((prev) => ({ target: fitZoom, seq: prev.seq + 1, standardFit: true }));
+        }}
         onTogglePanMode={() => setPanMode((p) => !p)}
         onToggleSound={handleToggleSound}
         onToggleFullscreen={handleToggleFullscreen}

@@ -80,3 +80,72 @@ export function computeElapsedDays(createdAt: number): number {
   const diff = Math.max(0, Date.now() - createdAt);
   return Math.floor(diff / (1000 * 60 * 60 * 24)) + 1;
 }
+
+const VIEW_PREFS_STORAGE_KEY = 'abyssal_view_prefs_v1';
+
+export interface ViewPrefs {
+  isStandardFit: boolean;
+  zoom: number;
+  cameraXRatio: number;
+  cameraYRatio: number;
+  panMode: boolean;
+  hudVisible: boolean;
+  focusedJellyfishId: number | null;
+}
+
+export const DEFAULT_VIEW_PREFS: ViewPrefs = {
+  isStandardFit: true,
+  zoom: 1.0,
+  cameraXRatio: 0.5,
+  cameraYRatio: 0.5,
+  panMode: false,
+  hudVisible: false,
+  focusedJellyfishId: null,
+};
+
+export function loadViewPrefs(): ViewPrefs {
+  try {
+    const raw = localStorage.getItem(VIEW_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_VIEW_PREFS };
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_VIEW_PREFS };
+    const obj = parsed as Record<string, unknown>;
+
+    const zoom =
+      typeof obj.zoom === 'number' && Number.isFinite(obj.zoom)
+        ? Math.max(0.25, Math.min(2.6, obj.zoom))
+        : DEFAULT_VIEW_PREFS.zoom;
+    const cameraXRatio =
+      typeof obj.cameraXRatio === 'number' && Number.isFinite(obj.cameraXRatio)
+        ? Math.max(0, Math.min(1, obj.cameraXRatio))
+        : 0.5;
+    const cameraYRatio =
+      typeof obj.cameraYRatio === 'number' && Number.isFinite(obj.cameraYRatio)
+        ? Math.max(0, Math.min(1, obj.cameraYRatio))
+        : 0.5;
+
+    return {
+      isStandardFit: typeof obj.isStandardFit === 'boolean' ? obj.isStandardFit : true,
+      zoom,
+      cameraXRatio,
+      cameraYRatio,
+      panMode: typeof obj.panMode === 'boolean' ? obj.panMode : false,
+      hudVisible: typeof obj.hudVisible === 'boolean' ? obj.hudVisible : false,
+      focusedJellyfishId:
+        typeof obj.focusedJellyfishId === 'number' && Number.isFinite(obj.focusedJellyfishId)
+          ? obj.focusedJellyfishId
+          : null,
+    };
+  } catch {
+    return { ...DEFAULT_VIEW_PREFS };
+  }
+}
+
+export function saveViewPrefs(prefs: ViewPrefs): void {
+  try {
+    localStorage.setItem(VIEW_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore quota errors
+  }
+}
+

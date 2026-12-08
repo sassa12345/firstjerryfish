@@ -19,12 +19,15 @@ export interface TankEnvironmentState {
   pendingTempDeathTimes: number[];
 }
 
+export type AutoReloadMinutes = 0 | 15 | 30 | 60;
+
 export interface AquariumSettings {
   timeMode: TimeMode;
   palette: CreaturePaletteId;
   soundEnabled: boolean;
   wakeLockEnabled: boolean;
   burnInShiftEnabled: boolean;
+  autoReloadMinutes: AutoReloadMinutes;
   tankExpansion: TankExpansion;
 }
 
